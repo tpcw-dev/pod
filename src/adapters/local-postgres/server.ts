@@ -58,7 +58,6 @@ interface Connection {
 const host = "127.0.0.1";
 const startWaitMs = 60_000;
 const pollMs = 200;
-const absentReadsBeforeFailing = 5;
 const connectionIdFile = "pod-connection-id";
 const packages: Record<string, string> = {
   "darwin-arm64": "@embedded-postgres/darwin-arm64",
@@ -122,14 +121,20 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-async function prepareDir(dir: string): Promise<void> {
+async function checkDir(dir: string): Promise<boolean> {
   try {
     if (!(await stat(dir)).isDirectory())
       throw new LocalServerRefused({ kind: "not_a_directory", path: dir });
+    return true;
   } catch (error) {
     if (errnoCode(error) !== "ENOENT") throw error;
-    await mkdir(dir, { recursive: true, mode: 0o700 });
+    return false;
   }
+}
+
+async function prepareDir(dir: string): Promise<void> {
+  if (!(await checkDir(dir)))
+    await mkdir(dir, { recursive: true, mode: 0o700 });
 }
 
 interface Run {
@@ -219,15 +224,14 @@ async function recordedId(files: LocalServerFiles): Promise<string> {
 
 export async function placeConnection(files: LocalServerFiles): Promise<void> {
   const id = await recordedId(files).catch(() => null);
-  if (!(await exists(files.connection))) {
-    if (id === null) throw unreadableConnection(files);
+  if (id !== null) {
     try {
       await rename(join(files.dir, `connection.init-${id}`), files.connection);
     } catch (error) {
       if (errnoCode(error) !== "ENOENT") throw error;
-      if (!(await exists(files.connection))) throw unreadableConnection(files);
     }
   }
+  if (!(await exists(files.connection))) throw unreadableConnection(files);
   await removeStaleStaging(files, id ?? "");
 }
 
@@ -367,9 +371,8 @@ function asStatus(probed: Probe): ServerStatus {
 
 export async function serverStatus(dir: string): Promise<ServerStatus> {
   const bin = await binaries();
-  const files = serverFiles(dir);
-  await prepareDir(dir);
-  return asStatus(await probe(files, bin));
+  if (!(await checkDir(dir))) return { state: "uninitialised" };
+  return asStatus(await probe(serverFiles(dir), bin));
 }
 
 async function waitUntilRunning(
@@ -377,13 +380,10 @@ async function waitUntilRunning(
   bin: Binaries,
 ): Promise<RunningStatus | null> {
   const deadline = Date.now() + startWaitMs;
-  let absentReads = 0;
   for (;;) {
     const probed = await probe(files, bin);
     if ("state" in probed) return probed;
-    absentReads = probed.kind === "not_ready" ? 0 : absentReads + 1;
-    if (absentReads >= absentReadsBeforeFailing || Date.now() > deadline)
-      return null;
+    if (Date.now() > deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 }
@@ -413,8 +413,8 @@ export async function startServer(
 
 export async function stopServer(dir: string): Promise<{ stopped: boolean }> {
   const bin = await binaries();
+  if (!(await checkDir(dir))) return { stopped: false };
   const files = serverFiles(dir);
-  await prepareDir(dir);
   const before = await probe(files, bin);
   if (!("state" in before) && before.kind !== "not_ready")
     return { stopped: false };

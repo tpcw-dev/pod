@@ -143,6 +143,21 @@ test("placing connection keeps the recorded cluster's password and removes the o
   expect(readdirSync(dir).sort()).toEqual(["connection", "data"]);
 });
 
+test("placing connection replaces an older connection with the recorded cluster's", async () => {
+  const dir = join(newHome(), "db");
+  const files = serverFiles(dir);
+  mkdirSync(files.data, { recursive: true });
+  const a = "11111111-1111-4111-8111-111111111111";
+  writeFileSync(join(files.data, "pod-connection-id"), `${a}\n`);
+  writeFileSync(files.connection, '{"port":9,"password":"old"}');
+  writeFileSync(join(dir, `connection.init-${a}`), '{"port":1,"password":"a"}');
+  await placeConnection(files);
+  expect(readFileSync(files.connection, "utf8")).toBe(
+    '{"port":1,"password":"a"}',
+  );
+  expect(readdirSync(dir).sort()).toEqual(["connection", "data"]);
+});
+
 test.skipIf(skip)(
   "db status refuses failed when data has no recorded connection",
   () => {
@@ -189,6 +204,43 @@ test.skipIf(skip)(
     expect(readFileSync(join(home, "db", "connection"), "utf8")).toBe(bytes);
   },
 );
+
+test.skipIf(skip)(
+  "db start after data is removed writes the new cluster's connection",
+  async () => {
+    const home = newHome();
+    result(db(home, "start"));
+    result(db(home, "stop"));
+    rmSync(join(home, "db", "data"), { recursive: true, force: true });
+    const started = result(db(home, "start"));
+    const { port, password } = connection(home);
+    expect(started["port"]).toBe(port);
+    expect(
+      readdirSync(join(home, "db")).filter((name) => name.includes(".init-")),
+    ).toEqual([]);
+    const sql = postgres({
+      host: "127.0.0.1",
+      port,
+      user: "pod",
+      password,
+      database: "pod",
+      max: 1,
+    });
+    try {
+      const rows = await sql<{ name: string }[]>`
+        select current_database() as name`;
+      expect(rows[0]?.name).toBe("pod");
+    } finally {
+      await sql.end();
+    }
+  },
+);
+
+test.skipIf(skip)("db status on a new home creates no files", () => {
+  const home = newHome();
+  expect(result(db(home, "status"))).toMatchObject({ state: "uninitialised" });
+  expect(existsSync(join(home, "db"))).toBe(false);
+});
 
 test.skipIf(skip)(
   "a second db start while the server runs changes nothing and reports started false",
