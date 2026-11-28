@@ -62,6 +62,7 @@ export async function scenario(
           urlEnv: "POD_DB_URL",
           credentialsFile: "/nonexistent/credentials",
           mirrorDir: "/nonexistent/mirror",
+          dbDir: "/nonexistent/db",
           trackerTokenEnv: "POD_TRACKER_TOKEN",
           docsTokenEnv: "POD_DOCS_TOKEN",
           operator: null,

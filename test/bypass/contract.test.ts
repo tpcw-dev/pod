@@ -4,6 +4,8 @@ import { verbs } from "../../src/cli/verbs.ts";
 
 const sideEffectVerbs = [
   "db migrate",
+  "db start",
+  "db stop",
   "config apply",
   "config set",
   "config activate",
@@ -105,6 +107,9 @@ const extraVerbs = [
   { story: "TPC-1523", name: "standup skip", sideEffect: "ledger" },
   { story: "S22o", name: "reply", sideEffect: "orca" },
   { story: "S20b", name: "groom", sideEffect: "tracker" },
+  { story: "S27a", name: "db start", sideEffect: "host" },
+  { story: "S27a", name: "db status", sideEffect: "none" },
+  { story: "S27a", name: "db stop", sideEffect: "host" },
 ] as const;
 
 function trim(value: string): string {
