@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import { singleActive } from "../core/config/active.ts";
 import { hostTimeZone } from "../core/config/host.ts";
 import { usageLimits } from "../core/config/limits.ts";
@@ -18,8 +17,9 @@ import {
   type UsageDay,
   type UsageView,
 } from "../core/usage/rollup.ts";
+import { openDatabase } from "./database.ts";
 import { schemaError, usageError } from "./errors.ts";
-import { databaseUrl, readHostProfile } from "./host-profile.ts";
+import { readHostProfile } from "./host-profile.ts";
 import { readText } from "./yaml-file.ts";
 
 export const UsageRecordInput = z.strictObject({
@@ -74,7 +74,7 @@ export async function usageRecordVerb(
   if (!parsed.ok)
     throw schemaError(`${path} fails the usage record format`, parsed.issues);
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const policy = await singleActive(connection.db, "policy", "global", "");
     return await recordUsage(connection.db, {
@@ -262,7 +262,7 @@ export async function usageVerb(input: UsageInput): Promise<UsageOutput> {
   if (input.run !== undefined && input.day !== undefined)
     throw usageError("--run reports the Run's whole life and takes no --day");
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const { zone, nextSteps } = await hostZone(connection.db, host.hostId);
     const view: UsageView =

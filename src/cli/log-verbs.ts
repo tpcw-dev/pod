@@ -1,13 +1,13 @@
 import { writeFileSync } from "node:fs";
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import { hostTimeZone } from "../core/config/host.ts";
 import { EventType } from "../core/domain/ledger.ts";
 import { renderLogHtml } from "../core/manifest/html.ts";
 import { logHeadings, readLog, type LogDay } from "../core/operate/log.ts";
 import type { Repo } from "../core/ports/db.ts";
 import { dayOf, validTimeZone } from "../core/usage/rollup.ts";
-import { databaseUrl, readHostProfile } from "./host-profile.ts";
+import { openDatabase } from "./database.ts";
+import { readHostProfile } from "./host-profile.ts";
 import { CalendarDay } from "./usage-verbs.ts";
 
 export const LogDayJson = z.object({
@@ -80,7 +80,7 @@ async function logZone(
 export async function logVerb(input: LogInput): Promise<LogOutput> {
   const profile = readHostProfile();
   const host = input.host ?? profile.hostId;
-  const connection = connect(databaseUrl(profile));
+  const connection = await openDatabase(profile);
   try {
     const { zone, nextSteps } = await logZone(connection.db, host);
     const day = input.date ?? dayOf(new Date(), zone);

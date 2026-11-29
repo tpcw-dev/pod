@@ -99,7 +99,7 @@ Pod uses two Postgres schemas, `config` and `ledger`, in one database. `pod db m
 
 S2 may create one database project and one test branch on the existing database account's current plan. No plan upgrade and no new spend. Anything beyond that is a needs-human decision.
 
-The connection string is the credentials file line whose name the host profile gives in `db.url_env`, read from the environment only when the file named by `credentials_file` is absent. Pod never stores it.
+Under the url kind, the connection string is the credentials file line whose name the host profile gives in `db.url_env`, read from the environment only when the file named by `credentials_file` is absent. Pod never stores it.
 
 `config.revision` and `ledger.event` are append-only. A trigger on each raises on UPDATE and DELETE. The triggers live in a custom SQL migration. `config.activation` is the one `config` table a row replaces, under CAS, and every replacement records an event. Other ledger tables accept the state updates their state machines allow and nothing else.
 
@@ -1397,7 +1397,7 @@ A local deploy is `pnpm deploy:local`, which runs `scripts/deploy-local.sh`. Eve
 
 1. Fetch origin, and refuse unless the tree is clean and HEAD equals `origin/main`.
 2. Read `version` from `package.json`. The tag is `v<version>`. Refuse when the commit a local or origin tag of that name peels to is not HEAD.
-3. Preflight. Refuse unless `pnpm bin --global` prints a directory, and unless the database URL the host profile names (`db.url_env`, default `POD_DB_URL`) can be read from the credentials file, or from the environment when that file is absent. The check loads `src/cli/host-profile.ts` with `node --import tsx`, which takes no Node flag that only some versions in the `engines.node` range accept, so a malformed or unreadable `host.yaml` refuses with its own message.
+3. Preflight. Refuse unless `pnpm bin --global` prints a directory. Under the url kind, refuse unless the database URL the host profile names (`db.url_env`, default `POD_DB_URL`) can be read from the credentials file, or from the environment when that file is absent. Under the local kind, refuse unless the Postgres binaries for this platform are installed, the platform is macOS arm64 or Linux x64, and the user is not root. The check loads `src/cli/database.ts` with `node --import tsx`, which takes no Node flag that only some versions in the `engines.node` range accept, so a malformed or unreadable `host.yaml` refuses with its own message.
 4. `pnpm build` into `.deploy/dist`, then `node .deploy/dist/index.js db migrate` with that build, then move it into `dist`, then `pnpm link --global`. The migrate result goes to stderr. A failed migrate refuses with `db migrate failed` and leaves `dist`, the build the linked `pod` runs, as it was.
 5. Write the annotated tag `v<version>` when it is missing locally, and push it when origin lacks it. A rerun on the same HEAD runs every step again: `db migrate` applies nothing, and the tag step skips a tag that already peels to HEAD.
 6. Print one JSON line, `{"environment":"local","deployment_id":"v<version>","deployed_revision":"<HEAD sha>","source_commit":"<HEAD sha>"}`, which carries the four `event_fields` of the deploy step for the coordinator's deploy delivery.
@@ -1435,7 +1435,8 @@ The host profile is a local file outside the repo at `$POD_HOME/host.yaml`, defa
 | `orca.server` | the Orca selector |
 | `credentials_file` | optional, the credentials file, default `$POD_HOME/credentials`; a relative path is read under `$POD_HOME` |
 | `mirror_dir` | optional, the mirror directory `pod config export --all` writes and `pod brief` reads, default `$POD_HOME/mirror`; a relative path is read under `$POD_HOME` |
-| `db.url_env` | the name of the credential that holds the connection string |
+| `db.url_env` | under the url kind, the name of the credential that holds the connection string |
+| `db.kind` | optional, `url` or `local`; when absent, `url` if the profile names `db.url_env` or the URL credential is set, otherwise `local`, the Postgres server under `db.dir` |
 | `db.dir` | optional, the directory of the Postgres server `pod db start` runs, default `$POD_HOME/db`; a relative path is read under `$POD_HOME` |
 | `tracker.token_env` | the name of the credential that holds the tracker token |
 | `docs.token_env` | the name of the credential that holds the docs token |
@@ -1478,9 +1479,9 @@ The operator applies it with `pod config apply crew.yaml --activate --scope proj
 
 1. Clone the Pod repo.
 2. Run `pnpm install`.
-3. Write the credentials file, `$POD_HOME/credentials` by default, with mode 0600 and one `NAME=value` line each for the database URL, the tracker token, and the docs token. The session environment exports none of those names, so a Seat inherits no credential.
-4. Write `$POD_HOME/host.yaml` with the names of those credentials, and `credentials_file` when the file is elsewhere.
-5. Run `pod db migrate`.
+3. Write the credentials file, `$POD_HOME/credentials` by default, with mode 0600 and one `NAME=value` line each for the tracker token, the docs token, and, for a URL database, the database URL. The session environment exports none of those names, so a Seat inherits no credential.
+4. Write `$POD_HOME/host.yaml` with the names of those credentials, `credentials_file` when the file is elsewhere, and `db.kind` when the kind rule would choose the other kind.
+5. Run `pod db migrate`. On a new install with no database URL, it initialises and starts the local Postgres server under `db.dir` first.
 6. Apply the policy first with `pod config apply specs/policy/policy.yaml --activate --scope global --expected-revision none`.
 7. Copy `specs/crew/crew.example.yaml`, fill it, and apply it with `pod config apply crew.yaml --activate --scope project:<id> --expected-revision none`.
 8. Apply each of the six reference process specs with `pod config apply specs/process/<name>.yaml --activate --scope global --expected-revision none`. A process apply validates Roles against the active crew and gate ids against the active policy, so it comes last.

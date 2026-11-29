@@ -19,13 +19,18 @@ export type ServerStatus =
   | { state: "stopped"; port: number }
   | { state: "running"; port: number; pid: number; version: string };
 
-export type RunningStatus = Extract<ServerStatus, { state: "running" }>;
+export interface LiveStatus {
+  state: "running";
+  port: number;
+  pid: number;
+}
 
 export type ServerRefusal =
   | { kind: "unsupported_platform"; platform: string }
   | { kind: "root" }
   | { kind: "not_installed"; pkg: string }
   | { kind: "not_a_directory"; path: string }
+  | { kind: "uninitialised"; dir: string }
   | { kind: "connection_unreadable"; path: string }
   | { kind: "init_failed"; log: string }
   | { kind: "start_failed"; log: string }
@@ -350,7 +355,7 @@ type Probe =
   | { kind: "uninitialised" }
   | { kind: "absent"; port: number }
   | { kind: "not_ready"; port: number }
-  | RunningStatus;
+  | LiveStatus;
 
 async function probe(files: LocalServerFiles, bin: Binaries): Promise<Probe> {
   if (!(await exists(files.data))) return { kind: "uninitialised" };
@@ -370,26 +375,37 @@ async function probe(files: LocalServerFiles, bin: Binaries): Promise<Probe> {
     state: "running",
     pid,
     port: Number.isInteger(port) && port > 0 ? port : connection.port,
-    version: await versionOf(bin),
   };
-}
-
-function asStatus(probed: Probe): ServerStatus {
-  if ("state" in probed) return probed;
-  if (probed.kind === "uninitialised") return { state: "uninitialised" };
-  return { state: "stopped", port: probed.port };
 }
 
 export async function serverStatus(dir: string): Promise<ServerStatus> {
   const bin = await binaries();
   if (!(await checkDir(dir))) return { state: "uninitialised" };
-  return asStatus(await probe(serverFiles(dir), bin));
+  const probed = await probe(serverFiles(dir), bin);
+  if ("state" in probed) return { ...probed, version: await versionOf(bin) };
+  if (probed.kind === "uninitialised") return { state: "uninitialised" };
+  return { state: "stopped", port: probed.port };
+}
+
+export async function serverVersion(): Promise<string> {
+  return versionOf(await binaries());
+}
+
+export async function checkBinaries(): Promise<void> {
+  await binaries();
+}
+
+export async function connectionUrl(dir: string): Promise<string> {
+  const files = serverFiles(dir);
+  await placeConnection(files);
+  const { port, password } = await readConnection(files);
+  return `postgres://pod:${encodeURIComponent(password)}@${host}:${port}/pod`;
 }
 
 async function waitUntilRunning(
   files: LocalServerFiles,
   bin: Binaries,
-): Promise<RunningStatus | null> {
+): Promise<LiveStatus | null> {
   const deadline = Date.now() + startWaitMs;
   for (;;) {
     const probed = await probe(files, bin);
@@ -401,9 +417,12 @@ async function waitUntilRunning(
 
 export async function startServer(
   dir: string,
-): Promise<{ started: boolean; status: RunningStatus }> {
+  { initialise: create = true }: { initialise?: boolean } = {},
+): Promise<{ started: boolean; status: LiveStatus }> {
   const bin = await binaries();
   const files = serverFiles(dir);
+  if (!create && !((await checkDir(dir)) && (await exists(files.data))))
+    throw new LocalServerRefused({ kind: "uninitialised", dir });
   await prepareDir(dir);
   if (!(await exists(files.data))) await initialise(files, bin);
   const before = await probe(files, bin);

@@ -176,7 +176,12 @@ describeDb("pod db migrate", () => {
   });
 
   test("an unset connection variable is usage before any connection", () => {
-    const result = runCli(["db", "migrate"], { POD_DB_URL: "" });
+    const home = mkdtempSync(join(tmpdir(), "pod-migrate-url-"));
+    writeFileSync(join(home, "host.yaml"), "db:\n  kind: url\n");
+    const result = runCli(["db", "migrate"], {
+      POD_DB_URL: "",
+      POD_HOME: home,
+    });
     expect(result.status).toBe(2);
     expect(result.json.error).toMatchObject({
       code: "usage",

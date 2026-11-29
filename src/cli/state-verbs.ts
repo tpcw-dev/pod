@@ -1,15 +1,15 @@
 import { writeFileSync } from "node:fs";
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import { StateGatesView, StateView } from "../core/domain/state.ts";
 import { serviceKinds } from "../core/config/service-kinds.ts";
 import { receiptLog } from "../core/ledger/receipts.ts";
 import { renderStateHtml } from "../core/manifest/html.ts";
 import { renderState } from "../core/state/render.ts";
 import { buildState, buildStateGates } from "../core/state/view.ts";
+import { openDatabase } from "./database.ts";
 import { docsFor } from "./docs.ts";
 import { PodError, exitFor, usageError } from "./errors.ts";
-import { databaseUrl, readHostProfile } from "./host-profile.ts";
+import { readHostProfile } from "./host-profile.ts";
 import type { Refused } from "../core/domain/outcome.ts";
 
 const storyArg = z.string().regex(/^story:.+$/);
@@ -55,7 +55,7 @@ async function stateGates(
       ["pod state story:<id> --html FILE"],
     );
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const built = await buildStateGates(
       {
@@ -77,7 +77,7 @@ export async function stateVerb(input: StateInput): Promise<StateOutput> {
   if (input.section !== undefined) return stateGates(input, input.section);
   const arg = input.args[0];
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const log = receiptLog(connection.db, host.hostId);
     const { docsKind } = await serviceKinds(connection.db);

@@ -1,7 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { isAbsolute, relative, resolve } from "node:path";
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import { serviceKinds } from "../core/config/service-kinds.ts";
 import { Size } from "../core/domain/ledger.ts";
 import type { Refusal } from "../core/domain/outcome.ts";
@@ -14,11 +13,11 @@ import { receiptLog } from "../core/ledger/receipts.ts";
 import { planHost } from "../core/plan/host.ts";
 import type { GitPort } from "../core/ports/git.ts";
 import type { RepoReader } from "../core/ports/repo-reader.ts";
+import { openDatabase } from "./database.ts";
 import { exitFor, PodError, throwRecordRefusal, usageError } from "./errors.ts";
 import { realGit } from "./git.ts";
 import {
   credentialStep,
-  databaseUrl,
   readHostProfile,
 } from "./host-profile.ts";
 import { actorOf, writerOf } from "./identity.ts";
@@ -188,7 +187,7 @@ export async function groomVerb(input: GroomInput): Promise<GroomOutput> {
     ]);
   const [story] = input.args;
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const db = connection.db;
     const log = receiptLog(db, host.hostId);

@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import type { Db } from "../core/ports/db.ts";
 import type { Refusal } from "../core/domain/outcome.ts";
 import {
@@ -12,10 +11,10 @@ import { serviceKinds } from "../core/config/service-kinds.ts";
 import { receiptLog } from "../core/ledger/receipts.ts";
 import { publishPlan, readPlan, type PlanSources } from "../core/plan/plan.ts";
 import { writeOverride } from "../core/plan/write.ts";
+import { openDatabase } from "./database.ts";
 import { docsFor } from "./docs.ts";
 import { PodError, exitFor, throwRecordRefusal } from "./errors.ts";
 import {
-  databaseUrl,
   readHostProfile,
   type HostSettings,
 } from "./host-profile.ts";
@@ -194,7 +193,7 @@ async function withSources<R>(
 export async function plan(input: PlanInput): Promise<PlanOutput> {
   const profile = readHostProfile();
   const host = input.host ?? profile.hostId;
-  const connection = connect(databaseUrl(profile));
+  const connection = await openDatabase(profile);
   try {
     const db = connection.db;
     const now = new Date();
@@ -222,7 +221,7 @@ async function override(
   need: PersonNeed | null = null,
 ): Promise<PlanOverrideOutput> {
   const profile = readHostProfile();
-  const connection = connect(databaseUrl(profile));
+  const connection = await openDatabase(profile);
   try {
     const identity = await writerOf(connection.db, profile, process.env, need);
     if (need !== null) needsPerson(identity, need);

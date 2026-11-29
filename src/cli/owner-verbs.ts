@@ -1,13 +1,13 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import { endHostDrain, HostDrainResult } from "../core/run/attention-pause.ts";
 import { drain, DrainResult } from "../core/run/drain.ts";
 import { singleActive } from "../core/config/active.ts";
 import { hostCapacity } from "../core/plan/capacity.ts";
 import { takeover } from "../core/run/takeover.ts";
-import { databaseUrl, podHome, readHostProfile } from "./host-profile.ts";
+import { openDatabase } from "./database.ts";
+import { podHome, readHostProfile } from "./host-profile.ts";
 import { actorOf, needsPerson, writerOf } from "./identity.ts";
 import { Generation, quote, withOrca } from "./run-verbs.ts";
 
@@ -46,7 +46,7 @@ export async function drainVerb(input: DrainInput): Promise<DrainOutput> {
   const { run, generation } = input;
   if (run === undefined || generation === undefined) {
     const host = readHostProfile();
-    const connection = connect(databaseUrl(host));
+    const connection = await openDatabase(host);
     try {
       const identity = await writerOf(connection.db, host, process.env, hostGo);
       needsPerson(identity, hostGo);

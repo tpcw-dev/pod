@@ -73,6 +73,8 @@ describeDb("decision-fallback", () => {
       const log = receiptLog(conn.db, "rec");
       const recHost: HostSettings = {
         hostId: "rec",
+        dbKind: null,
+        urlEnvNamed: false,
         urlEnv: "POD_DB_URL",
         credentialsFile: "/nonexistent/credentials",
         mirrorDir: "/nonexistent/mirror",

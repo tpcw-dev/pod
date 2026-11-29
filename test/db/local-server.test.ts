@@ -369,3 +369,90 @@ test.skipIf(skip)(
     expect(mode("server.log")).toBe(0o600);
   },
 );
+
+function pod(home: string, args: string[]): Ran {
+  const result = spawnSync(
+    join(repo, "node_modules/.bin/tsx"),
+    [join(repo, "src/cli/index.ts"), ...args],
+    {
+      cwd: repo,
+      encoding: "utf8",
+      env: { ...env(home), POD_DB_URL: "", ORCA_TERMINAL_HANDLE: "" },
+    },
+  );
+  return parse(result.status, result.stdout, result.stderr);
+}
+
+function localHome(profile = "operator: tester\n"): string {
+  const home = newHome();
+  writeFileSync(join(home, "host.yaml"), profile);
+  return home;
+}
+
+test.skipIf(skip)(
+  "a verb round trip runs through the local kind with no URL set",
+  () => {
+    const home = localHome();
+    const runs: Ran[] = [];
+    const ok = (args: string[]) => {
+      const ran = pod(home, args);
+      runs.push(ran);
+      return result(ran);
+    };
+    expect(ok(["db", "migrate"])).toMatchObject({
+      applied: expect.any(Number),
+    });
+    expect(ok(["db", "status"])).toMatchObject({ state: "running" });
+    expect(ok(["db", "stop"])).toMatchObject({ stopped: true });
+    const applied = ok([
+      "config",
+      "apply",
+      join(repo, "specs/policy/default.yaml"),
+      "--activate",
+      "--scope",
+      "global",
+      "--expected-revision",
+      "none",
+    ]);
+    expect(ok(["db", "status"])).toMatchObject({ state: "running" });
+    expect(ok(["config", "get", "policy.default"])).toMatchObject({
+      id: applied["id"],
+    });
+    const { password } = connection(home);
+    for (const ran of runs) {
+      expect(ran.stdout).not.toContain(password);
+      expect(ran.stderr).not.toContain(password);
+      expect(ran.stdout).not.toContain(encodeURIComponent(password));
+    }
+  },
+);
+
+test.skipIf(skip)(
+  "a verb on an uninitialised local database refuses usage, names pod db start, and creates no cluster",
+  () => {
+    const home = localHome();
+    const ran = pod(home, ["config", "get", "policy.default"]);
+    expect(ran.status).toBe(2);
+    expect(ran.json.error).toEqual({
+      code: "usage",
+      message: `no local database is initialised in ${join(home, "db")}`,
+      nextSteps: ["pod db start"],
+    });
+    expect(existsSync(join(home, "db"))).toBe(false);
+  },
+);
+
+test.skipIf(skip)("db status names the kind and the reason", () => {
+  expect(result(pod(localHome(), ["db", "status"]))).toMatchObject({
+    state: "uninitialised",
+    kind: "local",
+    kind_reason: "default",
+  });
+  expect(
+    result(pod(localHome("db:\n  kind: url\n"), ["db", "status"])),
+  ).toMatchObject({
+    state: "uninitialised",
+    kind: "url",
+    kind_reason: "profile",
+  });
+});

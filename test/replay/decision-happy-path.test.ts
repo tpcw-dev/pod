@@ -107,6 +107,8 @@ describeDb("decision-happy-path", () => {
             log.trackerSink,
             {
               hostId: "rec",
+              dbKind: null,
+              urlEnvNamed: false,
               urlEnv: "POD_DB_URL",
               credentialsFile: "/nonexistent/credentials",
               mirrorDir: "/nonexistent/mirror",

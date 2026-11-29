@@ -338,7 +338,7 @@ export const verbs: readonly VerbRow<unknown, unknown>[] = [
     sideEffect: "config",
     cancelBy: ["nobody"],
     evidenceRequired: [
-      "a reachable database and a `db/migrations/` journal that matches the applied-migrations table",
+      "a reachable database or, under the local kind, a supported platform, and a `db/migrations/` journal that matches the applied-migrations table",
     ],
   }),
   row({

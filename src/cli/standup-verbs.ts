@@ -1,6 +1,5 @@
 import { writeFileSync } from "node:fs";
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import { renderBriefHtml } from "../core/manifest/html.ts";
 import { planHost } from "../core/plan/host.ts";
 import type { Db } from "../core/ports/db.ts";
@@ -10,9 +9,10 @@ import {
   StandupResult,
   type StandupOutcome,
 } from "../core/standup/record.ts";
+import { openDatabase } from "./database.ts";
 import { brief } from "./brief.ts";
 import { exitFor, PodError } from "./errors.ts";
-import { databaseUrl, readHostProfile } from "./host-profile.ts";
+import { readHostProfile } from "./host-profile.ts";
 import { actorOf, needsPerson, writerOf } from "./identity.ts";
 
 export const StandupInput = z.strictObject({
@@ -63,7 +63,7 @@ async function hostTimezone(
 
 export async function standup(input: StandupInput): Promise<StandupOutput> {
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const { day } = await hostTimezone(connection.db, host.hostId, new Date());
     const read = await brief({
@@ -89,7 +89,7 @@ async function record(
   reason: string | null,
 ): Promise<StandupResult> {
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const need = sitting(
       outcome === "done"

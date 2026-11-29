@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import {
   Findings,
   RetroRecordResult,
@@ -8,9 +7,10 @@ import {
 import { hostCapacity } from "../core/plan/capacity.ts";
 import { retroRecord } from "../core/retro/record.ts";
 import { retroRun } from "../core/retro/run.ts";
+import { openDatabase } from "./database.ts";
 import { codeHostFor } from "./code-host.ts";
 import { PodError, exitFor, schemaError } from "./errors.ts";
-import { databaseUrl, readHostProfile } from "./host-profile.ts";
+import { readHostProfile } from "./host-profile.ts";
 import { Generation, quote, withOrca } from "./run-verbs.ts";
 import { issuesOf, parseYaml, readText } from "./yaml-file.ts";
 
@@ -83,7 +83,7 @@ export async function retroRecordVerb(
       issuesOf(findings.error),
     );
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const outcome = await retroRecord(connection.db, {
       run: input.run.replace(/^run:/u, ""),
