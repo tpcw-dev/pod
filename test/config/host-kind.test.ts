@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { parse, stringify } from "yaml";
 import type { Connection } from "../../src/adapters/postgres/connection.ts";
-import { validateHost } from "../../src/core/config/host.ts";
+import {
+  hostsNamed,
+  otherHostRefusal,
+  validateHost,
+} from "../../src/core/config/host.ts";
 import { hostCapacity } from "../../src/core/plan/capacity.ts";
 import { envelope, storeRevision } from "../db/fixtures.ts";
 import { clearDb, describeDb, openDb, resetDb, runCli } from "../db/helpers.ts";
@@ -267,4 +271,45 @@ describeDb("host kind", () => {
         .json.error?.code,
     ).toBe("usage");
   });
+});
+
+test("a Revision names the host of its host scope and the hosts of its crew Seats", () => {
+  const atHost = {
+    ...envelope("schedule", "default", {}),
+    scope: "host" as const,
+    scope_ref: "host-b",
+  };
+  expect(hostsNamed(atHost)).toEqual([{ host: "host-b", path: null }]);
+  const seats = envelope("crew", "default", {
+    seats: [
+      { id: "a", roles: ["developer"], runtime: "runtime-a" },
+      { id: "b", roles: ["reviewer"], runtime: "runtime-b", host: "host-c" },
+    ],
+  });
+  expect(hostsNamed(seats)).toEqual([{ host: "host-c", path: "seats.1.host" }]);
+  expect(
+    hostsNamed(envelope("crew", "default", { seats: [{ id: 1 }] })),
+  ).toEqual([]);
+  expect(hostsNamed(envelope("policy", "default", {}))).toEqual([]);
+});
+
+test("otherHostRefusal refuses only a host other than the local one", () => {
+  const empty = {
+    ...envelope("host", "host-b", hostValue({ projects: [] })),
+    scope: "host" as const,
+    scope_ref: "host-b",
+  };
+  expect(otherHostRefusal(empty, null)).toBeNull();
+  expect(otherHostRefusal(empty, "host-b")).toBeNull();
+  expect(otherHostRefusal(empty, "host-a")).toMatchObject({
+    code: "wrong_host",
+    message:
+      "host.host-b names host host-b, and a local database serves only host host-a",
+  });
+  const invalidCrew = {
+    ...envelope("crew", "default", { seats: "none" }),
+    scope: "host" as const,
+    scope_ref: "host-b",
+  };
+  expect(otherHostRefusal(invalidCrew, "host-a")?.code).toBe("wrong_host");
 });

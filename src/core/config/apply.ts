@@ -14,7 +14,7 @@ import { fallbackProblem } from "../dispatch/seats.ts";
 import { validateProcess } from "../process/validate.ts";
 import { noSingleActive, singleActive } from "./active.ts";
 import { groomRefusal } from "./groom.ts";
-import { hostRefusal } from "./host.ts";
+import { hostRefusal, otherHostRefusal } from "./host.ts";
 import { projectRefusal } from "./project.ts";
 import { rateRefusal } from "./rate.ts";
 import { scheduleRefusal } from "./schedule.ts";
@@ -39,6 +39,7 @@ export interface ApplyInput {
     host: string;
   } | null;
   request?: { host: string; expected?: string | null } | null;
+  localHost?: string | null;
 }
 
 export type ConfigVerb = "config apply" | "config set" | "config activate";
@@ -541,6 +542,12 @@ export function applyConfig(db: Db, input: ApplyInput): Promise<ApplyOutcome> {
           kind: "ok",
           result: resultOf(await storeRevision(tx, input, id), null),
         };
+      const elsewhere = otherHostRefusal(
+        input.envelope,
+        input.localHost ?? null,
+      );
+      if (elsewhere !== null)
+        return { kind: "process_invalid", refusal: elsewhere };
       return requestActivation(tx, input, id, request);
     });
   }
@@ -566,7 +573,9 @@ export function applyConfig(db: Db, input: ApplyInput): Promise<ApplyOutcome> {
         )
       : { opKey: baseKey, existing: await tx.getOperation(baseKey) };
     if (existing !== null) return recorded(tx, opKey, existing);
-    const refusal = await processRefusal(tx, input.envelope);
+    const refusal =
+      (await processRefusal(tx, input.envelope)) ??
+      otherHostRefusal(input.envelope, input.localHost ?? null);
     if (refusal !== null) return { kind: "process_invalid", refusal };
     if (!direct)
       return openRequest(

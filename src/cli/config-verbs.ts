@@ -32,13 +32,10 @@ import {
   type Revision,
 } from "../core/domain/config.ts";
 import type { Repo } from "../core/ports/db.ts";
-import { openDatabase } from "./database.ts";
+import { localHostId, openDatabase } from "./database.ts";
 import { parseTarget, setEdit, unsetEdit } from "./config-set.ts";
 import { exitFor, PodError, schemaError, usageError } from "./errors.ts";
-import {
-  readHostProfile,
-  type HostSettings,
-} from "./host-profile.ts";
+import { readHostProfile, type HostSettings } from "./host-profile.ts";
 import {
   activation,
   actorOf,
@@ -288,6 +285,7 @@ export async function configApply(
         flags === null
           ? activationRequest(identity, envelope, input.ticket, host.hostId)
           : null,
+      localHost: localHostId(host),
     });
     return settle(outcome, file, (active) =>
       conflictSteps(file, envelope, active),
@@ -400,6 +398,7 @@ export async function configSet(
             host.hostId,
             derived.expected,
           ),
+      localHost: localHostId(host),
     });
     return settle(outcome, target, (active) => [
       ...(active === null
@@ -451,6 +450,7 @@ export async function configActivate(
         opKey: input["op-key"] ?? null,
         host: host.hostId,
       },
+      localHost: localHostId(host),
     });
     return settle(outcome, ref, (active) => [
       `pod config activate ${ref} --scope ${input.scope} --expected-revision ${active?.id ?? "none"}`,
