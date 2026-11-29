@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import {
   appendFile,
@@ -145,13 +145,24 @@ interface Run {
 
 function run(file: string, args: string[], input?: string): Promise<Run> {
   return new Promise((resolve, reject) => {
-    const child = execFile(file, args, (error, stdout, stderr) => {
-      if (error === null) return resolve({ code: 0, stdout, stderr });
-      if (typeof error.code === "number")
-        return resolve({ code: error.code, stdout, stderr });
-      reject(error);
+    const child = spawn(file, args, {
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
-    child.stdin?.end(input ?? "");
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.setEncoding("utf8").on("data", (chunk) => (stdout += chunk));
+    child.stderr?.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+    child.on("error", reject);
+    child.on("close", (code, signal) => {
+      if (code !== null) return resolve({ code, stdout, stderr });
+      reject(new Error(`${file} was killed by ${String(signal)}`));
+    });
+    if (input !== undefined) {
+      // A child that exits before reading its input closes the pipe; its exit
+      // code reports the failure, so the write error is not one.
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(input);
+    }
   });
 }
 

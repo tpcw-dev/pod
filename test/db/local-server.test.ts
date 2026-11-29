@@ -49,7 +49,13 @@ function env(home: string): NodeJS.ProcessEnv {
 }
 
 function parse(status: number | null, stdout: string, stderr: string): Ran {
-  return { status, stdout, stderr, json: JSON.parse(stdout) as Ran["json"] };
+  try {
+    return { status, stdout, stderr, json: JSON.parse(stdout) as Ran["json"] };
+  } catch {
+    throw new Error(
+      `pod exited ${String(status)} without a JSON line\nstdout: ${stdout}\nstderr: ${stderr}`,
+    );
+  }
 }
 
 function db(home: string, verb: string): Ran {
