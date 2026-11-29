@@ -55,6 +55,7 @@ export const errorCodes = [
   "points_invalid",
   "split_required",
   "proposal_invalid",
+  "restore_target_not_empty",
 ] as const;
 export type ErrorCode = (typeof errorCodes)[number];
 
@@ -118,6 +119,7 @@ export const errorClasses: Record<ErrorCode, ErrorClass> = {
   points_invalid: "data",
   split_required: "data",
   proposal_invalid: "data",
+  restore_target_not_empty: "data",
 };
 
 export const guardrailCodes: readonly ErrorCode[] = errorCodes.filter(

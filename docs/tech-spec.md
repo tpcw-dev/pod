@@ -572,11 +572,13 @@ The registry generates `pod --help`. The S1 contract test asserts that every reg
 
 #### Verbs
 
-v1 has the PRD's 16 command forms plus the setup verbs `db migrate`, `db start`, `db status`, and `db stop`, outside the count of the 16 forms. `--resume` on `pod check` is a flag, not a new form, so the forms stay 16.
+v1 has the PRD's 16 command forms plus the setup verbs `db backup`, `db migrate`, `db restore`, `db start`, `db status`, and `db stop`, outside the count of the 16 forms. `--resume` on `pod check` is a flag, not a new form, so the forms stay 16.
 
 | Verb | Arguments | Side effect | Records to | Cancel by |
 | --- | --- | --- | --- | --- |
+| `db backup` | none | none | one file under `<POD_HOME>/backups/` | nobody |
 | `db migrate` | none | config | Drizzle's applied-migrations table | nobody |
+| `db restore` | `FILE` | ledger | every `config` and `ledger` table of an empty database | nobody |
 | `config apply` | `FILE`, `--expected-revision R` (`none` for a first activation), optional `--activate --scope S` | config | `config.revision`, `config.activation`, event | nobody, a new Revision replaces it |
 | `config export` | `kind.name@rev`, `--out FILE`, or `--all`, optional `--prune` | none | a YAML file, or with `--all` one mirror file per active Revision under the host profile's `mirror_dir` | nobody |
 | `config get` | `kind.name`, optional `--scope S` | none | nothing | not applicable |
@@ -667,6 +669,7 @@ The evidence each side-effect verb requires before it acts:
 | Verb | Evidence required |
 | --- | --- |
 | `db migrate` | a reachable database and a `db/migrations/` journal that matches the applied-migrations table |
+| `db restore` | a backup file whose journal equals the code's journal, and a target database with no rows in `config` or `ledger` |
 | `config apply` | a file that passes its schema, every Role filled and every gate id present when the kind is process, and `expected_revision` equal to the active Revision when `--activate` is set |
 | `config activate` | an existing Revision at the named scope, run by a person, and `expected_revision` equal to the active Revision |
 | `config set` | an existing source Revision, an edit that passes its kind's schema, and the active Revision unchanged since it was read when `--activate` is set |
@@ -1491,6 +1494,14 @@ The operator applies it with `pod config apply crew.yaml --activate --scope proj
 12. Run `pod check --generation 1 --wait` to record deliveries and project the next Tasks.
 
 Rotate a credential: change the value at the provider, edit its line in the credentials file, and run a verb that reads the database, such as `pod db migrate`, to confirm. Then remove the old value from every session that still exports it.
+
+Move an install between a URL database and the local one:
+
+1. Under the source profile, run `pod db backup`. It names the file it wrote under `<POD_HOME>/backups/`.
+2. Point `POD_HOME`, or the profile's `db.kind`, at the target.
+3. When the target is a new local server, run `pod db start`.
+4. Run `pod db restore FILE`. The target must have no rows in `config` or `ledger`.
+5. Run `pod db status` and a read verb, such as `pod state`, to confirm.
 
 The operator's existing grooming, planning, kickoff, and docs tools stay outside Pod and keep working as they do. Pod refuses to start a second crew for a Story that already has a Run. Spec clarification: S20b. Pod now proposes grooming with `pod groom`, beside the operator's tools; the operator adjusts its estimate and comment afterwards.
 
