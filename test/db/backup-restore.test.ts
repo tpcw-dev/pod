@@ -192,6 +192,11 @@ describeDb("db backup and db restore", () => {
         }),
         parent: parent.id,
       });
+      for (let i = 0; i < 400; i += 1)
+        await storeRevision(
+          conn.db,
+          envelope("policy", `bulk-${i}`, { note: "x".repeat(500) }),
+        );
     });
     const lesson = join(mkdtempSync(join(tmpdir(), "pod-learning-")), "l.yaml");
     writeFileSync(
@@ -220,6 +225,7 @@ describeDb("db backup and db restore", () => {
     const before = await shape(dbUrl());
     expect(before.counts["ledger.dispatch"]).toBe(1);
     expect(before.counts["ledger.learning_occurrence"]).toBe(1);
+    expect(before.counts["config.revision"]).toBeGreaterThan(400);
     backedUp = ok(pod(urlHome, ["db", "backup"]));
     urlFile = backedUp["file"] as string;
     expect(await shape(dbUrl())).toEqual(before);
@@ -370,7 +376,9 @@ describeDb("db backup and db restore", () => {
       expect(refused.json.error?.code).toBe("usage");
     }
     const version = pod(targetHome, ["db", "restore", cases[2] ?? ""], target);
-    expect(version.json.error?.message).toContain("version 2");
+    expect(version.json.error?.message).toBe(
+      `${cases[2]} is pod-backup version 2; this pod reads version 1`,
+    );
     await withDb(target, async (conn) => {
       const [found] = await conn.sql<{ n: number }[]>`
         select count(*)::int as n from pg_namespace where nspname in ('config', 'ledger')`;

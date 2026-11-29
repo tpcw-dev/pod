@@ -15,6 +15,7 @@ import {
   BackupExists,
   BackupFileInvalid,
   BackupUnreadable,
+  BackupVersionUnsupported,
   readBackupHeader,
   restoreBackup,
   writeBackup,
@@ -167,7 +168,13 @@ export const DbRestoreOutput = z.object({
   sequences: z.array(z.object({ name: z.string(), next: z.int() })),
 });
 
-function copyFailed(error: BackupCopyFailed): PodError {
+function backupFailed(error: BackupCopyFailed): PodError {
+  return new PodError("failed", 1, error.message, [
+    "no backup file was written; run pod db backup again",
+  ]);
+}
+
+function restoreFailed(error: BackupCopyFailed): PodError {
   return new PodError(
     "failed",
     1,
@@ -200,7 +207,7 @@ export async function dbBackup(): Promise<z.infer<typeof DbBackupOutput>> {
       throw new PodError("failed", 1, error.message, [
         "run pod db backup again after a second",
       ]);
-    if (error instanceof BackupCopyFailed) throw copyFailed(error);
+    if (error instanceof BackupCopyFailed) throw backupFailed(error);
     throw error;
   }
 }
@@ -211,6 +218,8 @@ async function readHeader(file: string): Promise<HeaderRead> {
   } catch (error) {
     if (error instanceof BackupUnreadable)
       throw usageError(error.message, ["pod db backup"]);
+    if (error instanceof BackupVersionUnsupported)
+      throw usageError(`${file} is ${error.message}`, ["pod db backup"]);
     if (error instanceof BackupFileInvalid)
       throw usageError(`${file} is not a pod backup: ${error.message}`, [
         "pod db backup",
@@ -244,7 +253,7 @@ export async function dbRestore(
   try {
     result = await restoreBackup(url, file, read);
   } catch (error) {
-    if (error instanceof BackupCopyFailed) throw copyFailed(error);
+    if (error instanceof BackupCopyFailed) throw restoreFailed(error);
     throw error;
   }
   switch (result.kind) {

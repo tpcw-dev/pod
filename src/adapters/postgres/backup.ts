@@ -39,6 +39,9 @@ export class BackupUnreadable extends Error {}
 /** The file is not a pod backup, or names another format version. */
 export class BackupFileInvalid extends Error {}
 
+/** The file is a pod backup of a format version this pod does not read. */
+export class BackupVersionUnsupported extends BackupFileInvalid {}
+
 /** The final backup name already exists. */
 export class BackupExists extends Error {}
 
@@ -129,6 +132,14 @@ async function put(stream: Writable, chunk: Buffer | string): Promise<void> {
   );
 }
 
+// postgres 3.4.9 pauses the socket when a COPY chunk fills the stream's
+// buffer and resumes it only from the stream's read(). When that chunk is the
+// last one, the stream ends without another read(), and the socket stays
+// paused: the query never completes. Calling read() once more resumes it.
+function resumeSocket(out: Readable): void {
+  (out as Readable & { _read(size: number): void })._read(0);
+}
+
 function stampOf(now: Date): string {
   return now.toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
 }
@@ -191,9 +202,13 @@ export async function writeBackup(
             )
             .readable();
           let lines = 0;
-          for await (const chunk of out as AsyncIterable<Buffer>) {
-            for (const byte of chunk) if (byte === newline) lines += 1;
-            await put(gzip, chunk);
+          try {
+            for await (const chunk of out as AsyncIterable<Buffer>) {
+              for (const byte of chunk) if (byte === newline) lines += 1;
+              await put(gzip, chunk);
+            }
+          } finally {
+            resumeSocket(out);
           }
           await put(gzip, `${endMarker}\n`);
           const expected = counted[index]?.rows ?? 0;
@@ -270,8 +285,8 @@ function parseHeader(line: Buffer): BackupHeader {
   }
   const version = HeaderVersion.safeParse(value);
   if (version.success && version.data.version !== 1)
-    throw new BackupFileInvalid(
-      `it is pod-backup version ${version.data.version}; this pod reads version 1`,
+    throw new BackupVersionUnsupported(
+      `pod-backup version ${version.data.version}; this pod reads version 1`,
     );
   const parsed = BackupHeader.safeParse(value);
   if (!parsed.success) {
