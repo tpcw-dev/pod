@@ -6,5 +6,6 @@ export default defineConfig({
   outDir: "dist",
   target: "node22",
   clean: true,
+  external: [/^@embedded-postgres\//],
   banner: { js: "#!/usr/bin/env node" },
 });

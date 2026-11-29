@@ -562,7 +562,7 @@ interface VerbRow<I, O> {
   input: ZodType<I>
   output: ZodType<O>
   handler: (input: I, ctx: VerbContext) => Promise<O>
-  sideEffect: 'none' | 'config' | 'ledger' | 'orca' | 'tracker'
+  sideEffect: 'none' | 'config' | 'ledger' | 'orca' | 'tracker' | 'host'
   cancelBy: 'operator' | 'coordinator' | 'nobody'
   evidenceRequired: readonly string[]
 }
@@ -572,7 +572,7 @@ The registry generates `pod --help`. The S1 contract test asserts that every reg
 
 #### Verbs
 
-v1 has the PRD's 16 command forms plus `db migrate`. `db migrate` is a setup verb outside the count of the 16 forms. `--resume` on `pod check` is a flag, not a new form, so the forms stay 16.
+v1 has the PRD's 16 command forms plus the setup verbs `db migrate`, `db start`, `db status`, and `db stop`, outside the count of the 16 forms. `--resume` on `pod check` is a flag, not a new form, so the forms stay 16.
 
 | Verb | Arguments | Side effect | Records to | Cancel by |
 | --- | --- | --- | --- | --- |
@@ -1436,6 +1436,7 @@ The host profile is a local file outside the repo at `$POD_HOME/host.yaml`, defa
 | `credentials_file` | optional, the credentials file, default `$POD_HOME/credentials`; a relative path is read under `$POD_HOME` |
 | `mirror_dir` | optional, the mirror directory `pod config export --all` writes and `pod brief` reads, default `$POD_HOME/mirror`; a relative path is read under `$POD_HOME` |
 | `db.url_env` | the name of the credential that holds the connection string |
+| `db.dir` | optional, the directory of the Postgres server `pod db start` runs, default `$POD_HOME/db`; a relative path is read under `$POD_HOME` |
 | `tracker.token_env` | the name of the credential that holds the tracker token |
 | `docs.token_env` | the name of the credential that holds the docs token |
 | `operator` | optional, the principal who runs this host's shell, recorded as `person:<operator>`; it must name a principal of the active global policy when that policy lists any |

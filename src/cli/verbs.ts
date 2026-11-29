@@ -118,7 +118,20 @@ import {
   deployMeta,
   deployRecordVerb,
 } from "./deploy-verbs.ts";
-import { DbMigrateInput, DbMigrateOutput, dbMigrate } from "./db-verbs.ts";
+import {
+  DbMigrateInput,
+  DbMigrateOutput,
+  dbMigrate,
+  DbStartInput,
+  DbStartOutput,
+  dbStart,
+  DbStatusInput,
+  DbStatusOutput,
+  dbStatus,
+  DbStopInput,
+  DbStopOutput,
+  dbStop,
+} from "./db-verbs.ts";
 import {
   RetroRecordInput,
   RetroRecordOutput,
@@ -192,7 +205,7 @@ export interface VerbRow<I, O> {
   input: ZodType<I>;
   output: ZodType<O>;
   handler: (input: I, ctx: VerbContext) => Promise<O>;
-  sideEffect: "none" | "config" | "ledger" | "orca" | "tracker";
+  sideEffect: "none" | "config" | "ledger" | "orca" | "tracker" | "host";
   cancelBy: readonly ("operator" | "coordinator" | "nobody")[];
   evidenceRequired: readonly string[];
   meta?: (output: O) => Record<string, unknown>;
@@ -327,6 +340,35 @@ export const verbs: readonly VerbRow<unknown, unknown>[] = [
     evidenceRequired: [
       "a reachable database and a `db/migrations/` journal that matches the applied-migrations table",
     ],
+  }),
+  row({
+    name: "db start",
+    input: DbStartInput,
+    output: DbStartOutput,
+    handler: dbStart,
+    sideEffect: "host",
+    cancelBy: ["nobody"],
+    evidenceRequired: [
+      "a supported platform (macOS arm64 or Linux x64), a user other than root, and the platform's Postgres package installed",
+    ],
+  }),
+  row({
+    name: "db status",
+    input: DbStatusInput,
+    output: DbStatusOutput,
+    handler: dbStatus,
+    sideEffect: "none",
+    cancelBy: ["nobody"],
+    evidenceRequired: ["a supported platform and a user other than root"],
+  }),
+  row({
+    name: "db stop",
+    input: DbStopInput,
+    output: DbStopOutput,
+    handler: dbStop,
+    sideEffect: "host",
+    cancelBy: ["nobody"],
+    evidenceRequired: ["a supported platform and a user other than root"],
   }),
   row({
     name: "docs read",

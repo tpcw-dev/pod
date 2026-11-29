@@ -33,6 +33,7 @@ function home(profile: string | null): void {
 const defaults = () => ({
   credentialsFile: join(process.env["POD_HOME"] ?? "", "credentials"),
   mirrorDir: join(process.env["POD_HOME"] ?? "", "mirror"),
+  dbDir: join(process.env["POD_HOME"] ?? "", "db"),
   trackerTokenEnv: "POD_TRACKER_TOKEN",
   docsTokenEnv: "POD_DOCS_TOKEN",
   operator: null,
@@ -85,6 +86,26 @@ test("an empty db.url_env is schema_invalid", () => {
     exit: 2,
     nextSteps: [expect.stringMatching(/^db\.url_env: /)],
   });
+});
+
+test("db.dir defaults to db under POD_HOME", () => {
+  home(null);
+  expect(readHostProfile().dbDir).toBe(
+    join(process.env["POD_HOME"] ?? "", "db"),
+  );
+});
+
+test("a relative db.dir is read under POD_HOME", () => {
+  home("db:\n  dir: out/pg\n");
+  expect(readHostProfile().dbDir).toBe(
+    join(process.env["POD_HOME"] ?? "", "out/pg"),
+  );
+  home("db:\n  dir: /elsewhere/pg\n");
+  expect(readHostProfile().dbDir).toBe("/elsewhere/pg");
+  home('db:\n  dir: ""\n');
+  expect(() => readHostProfile()).toThrow(
+    expect.objectContaining({ code: "schema_invalid" }),
+  );
 });
 
 function refusedAsMoved(profile: string, nextSteps: string[]): void {

@@ -9,7 +9,10 @@ import { issuesOf, parseYaml } from "./yaml-file.ts";
 const HostProfile = z.looseObject({
   host_id: z.string().min(1).default("local"),
   db: z
-    .looseObject({ url_env: z.string().min(1).default("POD_DB_URL") })
+    .looseObject({
+      url_env: z.string().min(1).default("POD_DB_URL"),
+      dir: z.string().min(1).optional(),
+    })
     .prefault({}),
   credentials_file: z.string().min(1).optional(),
   mirror_dir: z.string().min(1).optional(),
@@ -31,6 +34,7 @@ export interface HostSettings {
   urlEnv: string;
   credentialsFile: string;
   mirrorDir: string;
+  dbDir: string;
   trackerTokenEnv: string;
   docsTokenEnv: string;
   operator: string | null;
@@ -75,6 +79,7 @@ export function readHostProfile(): HostSettings {
       parsed.data.credentials_file ?? "credentials",
     ),
     mirrorDir: resolve(podHome(), parsed.data.mirror_dir ?? "mirror"),
+    dbDir: resolve(podHome(), parsed.data.db.dir ?? "db"),
     trackerTokenEnv: parsed.data.tracker.token_env,
     docsTokenEnv: parsed.data.docs.token_env,
     operator: parsed.data.operator ?? null,
