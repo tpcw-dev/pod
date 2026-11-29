@@ -2,6 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
+import { localHostId } from "../src/cli/database.ts";
 import { PodError } from "../src/cli/errors.ts";
 import {
   databaseKind,
@@ -494,6 +495,22 @@ test("no URL credential and no db.kind is local", () => {
     kind: "local",
     reason: "default",
   });
+});
+
+test("the local host id is the profile's host_id under local and null under url, whatever the reason", () => {
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  home("host_id: host-a\n");
+  vi.stubEnv("POD_DB_URL", "");
+  expect(localHostId(readHostProfile())).toBe("host-a");
+  home("host_id: host-a\ndb:\n  kind: local\n");
+  expect(localHostId(readHostProfile())).toBe("host-a");
+  home("host_id: host-a\ndb:\n  kind: url\n");
+  expect(localHostId(readHostProfile())).toBeNull();
+  home("host_id: host-a\ndb:\n  url_env: POD_DB_URL\n");
+  expect(localHostId(readHostProfile())).toBeNull();
+  home("host_id: host-a\n");
+  vi.stubEnv("POD_DB_URL", "postgres://example/pod");
+  expect(localHostId(readHostProfile())).toBeNull();
 });
 
 test("an unknown db.kind is schema_invalid", () => {

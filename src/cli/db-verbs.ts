@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import pkg from "../../package.json" with { type: "json" };
 import {
+  connectionUrl,
   serverStatus,
   serverVersion,
   startServer,
@@ -21,10 +22,23 @@ import {
   writeBackup,
   type HeaderRead,
 } from "../adapters/postgres/backup.ts";
-import { journalHashes, migrate } from "../adapters/postgres/migrate.ts";
+import { connect } from "../adapters/postgres/connection.ts";
+import {
+  appliedHashes,
+  journalHashes,
+  migrate,
+} from "../adapters/postgres/migrate.ts";
+import { revisionRef } from "../core/config/apply.ts";
+import { otherHostRevisions } from "../core/config/host.ts";
+import { scopeText } from "../core/config/mirror.ts";
 import { databaseUrlFor, onLocalServer } from "./database.ts";
 import { PodError, usageError } from "./errors.ts";
-import { databaseKind, podHome, readHostProfile } from "./host-profile.ts";
+import {
+  databaseKind,
+  podHome,
+  readHostProfile,
+  type HostSettings,
+} from "./host-profile.ts";
 
 export function migrationsFolder(): string {
   let dir = dirname(fileURLToPath(import.meta.url));
@@ -76,9 +90,15 @@ const ServerOutput = z.object({
   version: z.string().nullable(),
   pid: z.int().nullable(),
 });
+const OtherHost = z.object({
+  ref: z.string(),
+  scope: z.string(),
+  host: z.string(),
+});
 export const DbStatusOutput = ServerOutput.extend({
   kind: z.enum(["url", "local"]),
   kind_reason: z.enum(["profile", "url_env", "credential", "default"]),
+  other_hosts: z.array(OtherHost).nullable(),
 });
 export const DbStartOutput = ServerOutput.extend({ started: z.boolean() });
 export const DbStopOutput = z.object({
@@ -137,8 +157,47 @@ export async function dbStatus(): Promise<z.infer<typeof DbStatusOutput>> {
   const server = await onServer(async (dir) =>
     describe(dir, await serverStatus(dir)),
   );
-  const { kind, reason } = databaseKind(readHostProfile());
-  return { ...server, kind, kind_reason: reason };
+  const settings = readHostProfile();
+  const { kind, reason } = databaseKind(settings);
+  const other_hosts =
+    kind === "local" && server.state === "running"
+      ? await otherHostsOnServer(settings)
+      : null;
+  return { ...server, kind, kind_reason: reason, other_hosts };
+}
+
+function sameList(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((each, i) => each === b[i]);
+}
+
+function byRefThenHost(
+  a: z.infer<typeof OtherHost>,
+  b: z.infer<typeof OtherHost>,
+): number {
+  if (a.ref !== b.ref) return a.ref < b.ref ? -1 : 1;
+  return a.host < b.host ? -1 : a.host > b.host ? 1 : 0;
+}
+
+function otherHostsOnServer(
+  settings: HostSettings,
+): Promise<z.infer<typeof OtherHost>[] | null> {
+  return onLocalServer(async () => {
+    const connection = connect(await connectionUrl(settings.dbDir));
+    try {
+      const applied = await appliedHashes(connection.sql);
+      if (!sameList(applied, journalHashes(migrationsFolder()))) return null;
+      const found = await otherHostRevisions(connection.db, settings.hostId);
+      return found
+        .map(({ revision, host }) => ({
+          ref: revisionRef(revision),
+          scope: scopeText(revision),
+          host,
+        }))
+        .sort(byRefThenHost);
+    } finally {
+      await connection.close();
+    }
+  });
 }
 
 export function dbStop(): Promise<z.infer<typeof DbStopOutput>> {

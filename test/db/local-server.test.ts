@@ -21,6 +21,8 @@ import {
   postmasterReady,
   serverFiles,
 } from "../../src/adapters/local-postgres/server.ts";
+import { connect } from "../../src/adapters/postgres/connection.ts";
+import { applyConfig } from "../../src/core/config/apply.ts";
 
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const pkg = platformPackage(process.platform, process.arch);
@@ -456,3 +458,94 @@ test.skipIf(skip)("db status names the kind and the reason", () => {
     kind_reason: "profile",
   });
 });
+
+test.skipIf(skip)(
+  "db status lists active Revisions that name another host",
+  async () => {
+    const home = localHome("operator: tester\nhost_id: host-a\n");
+    expect(result(pod(home, ["db", "start"]))).toMatchObject({
+      state: "running",
+    });
+    expect(result(pod(home, ["db", "status"]))).toMatchObject({
+      other_hosts: null,
+    });
+    result(pod(home, ["db", "migrate"]));
+    expect(result(pod(home, ["db", "status"]))).toMatchObject({
+      other_hosts: [],
+    });
+    const file = join(home, "host-c.yaml");
+    writeFileSync(
+      file,
+      readFileSync(join(repo, "specs/host/host.example.yaml"), "utf8")
+        .replaceAll("host-a", "host-c")
+        .replace("project-a: 1", "{}")
+        .replace(/projects:\n(    - .*\n)+/, "projects: []\n"),
+    );
+    const refused = pod(home, [
+      "config",
+      "apply",
+      file,
+      "--activate",
+      "--scope",
+      "host:host-c",
+      "--expected-revision",
+      "none",
+    ]);
+    expect(refused.status, refused.stdout + refused.stderr).toBe(3);
+    expect(refused.json.error).toEqual({
+      code: "wrong_host",
+      message:
+        "host.host-c names host host-c, and a local database serves only host host-a",
+      nextSteps: [
+        "name host host-a in the Revision",
+        "or set db.kind url in the host profile, for a database that serves several hosts",
+      ],
+    });
+    const { port, password } = connection(home);
+    const conn = connect(
+      `postgres://pod:${encodeURIComponent(password)}@127.0.0.1:${port}/pod`,
+    );
+    try {
+      const applied = await applyConfig(conn.db, {
+        envelope: {
+          kind: "host",
+          name: "host-b",
+          schema_version: 1,
+          scope: "host",
+          scope_ref: "host-b",
+          parent: null,
+          value: {
+            driver: "driver-a",
+            hostnames: ["host-b"],
+            manager: false,
+            timezone: "America/New_York",
+            slots: { default: 0, max: 0 },
+            reserved: {},
+            projects: [],
+          },
+        },
+        actor: "operator",
+        reason: "",
+        now: new Date(),
+        activate: { expected: null, opKey: null, host: "host-b" },
+      });
+      expect(applied.kind).toBe("ok");
+    } finally {
+      await conn.close();
+    }
+    expect(result(pod(home, ["db", "status"]))).toMatchObject({
+      state: "running",
+      other_hosts: [
+        { ref: "host.host-b@1", scope: "host:host-b", host: "host-b" },
+      ],
+    });
+    result(pod(home, ["db", "stop"]));
+    expect(result(pod(home, ["db", "status"]))).toMatchObject({
+      state: "stopped",
+      other_hosts: null,
+    });
+    expect(
+      result(pod(localHome("db:\n  kind: url\n"), ["db", "status"])),
+    ).toMatchObject({ kind: "url", other_hosts: null });
+  },
+);

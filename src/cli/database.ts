@@ -66,6 +66,10 @@ export async function onLocalServer<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
+export function localHostId(settings: HostSettings): string | null {
+  return databaseKind(settings).kind === "local" ? settings.hostId : null;
+}
+
 export async function databaseUrlFor(
   settings: HostSettings,
   { initialise }: { initialise: boolean },

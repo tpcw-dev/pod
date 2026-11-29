@@ -1,9 +1,11 @@
 import { z } from "zod";
-import type { RevisionEnvelope } from "../domain/config.ts";
+import type { Revision, RevisionEnvelope } from "../domain/config.ts";
 import type { Refusal } from "../domain/outcome.ts";
+import { readSeats, SeatsInvalid, type Seat } from "../dispatch/seats.ts";
 import { sessionToken } from "../dispatch/transcript.ts";
 import { isTimezone } from "../plan/clock.ts";
 import type { Repo } from "../ports/db.ts";
+import { mirrorSet } from "./mirror.ts";
 
 const anyProject = "*";
 
@@ -220,4 +222,63 @@ export async function hostTimeZone(
     return null;
   const zone = (value as Record<string, unknown>)["timezone"];
   return typeof zone === "string" ? zone : null;
+}
+
+export interface NamedHost {
+  host: string;
+  path: string | null;
+}
+
+function crewSeats(value: unknown): Seat[] {
+  try {
+    return readSeats(value);
+  } catch (error) {
+    if (error instanceof SeatsInvalid) return [];
+    throw error;
+  }
+}
+
+export function hostsNamed(
+  envelope: Pick<RevisionEnvelope, "kind" | "scope" | "scope_ref" | "value">,
+): NamedHost[] {
+  const named: NamedHost[] =
+    envelope.scope === "host" && envelope.scope_ref !== ""
+      ? [{ host: envelope.scope_ref, path: null }]
+      : [];
+  if (envelope.kind !== "crew") return named;
+  for (const [i, seat] of crewSeats(envelope.value).entries())
+    if (seat.host !== undefined)
+      named.push({ host: seat.host, path: `seats.${i}.host` });
+  return named;
+}
+
+export function otherHostRefusal(
+  envelope: RevisionEnvelope,
+  localHost: string | null,
+): Refusal | null {
+  if (localHost === null) return null;
+  const other = hostsNamed(envelope).find(({ host }) => host !== localHost);
+  if (other === undefined) return null;
+  const at = other.path === null ? "" : ` at ${other.path}`;
+  return {
+    code: "wrong_host",
+    message: `${envelope.kind}.${envelope.name} names host ${other.host}${at}, and a local database serves only host ${localHost}`,
+    nextSteps: [
+      `name host ${localHost} in the Revision`,
+      "or set db.kind url in the host profile, for a database that serves several hosts",
+    ],
+  };
+}
+
+export async function otherHostRevisions(
+  repo: Repo,
+  localHost: string,
+): Promise<{ revision: Revision; host: string }[]> {
+  const found: { revision: Revision; host: string }[] = [];
+  for (const revision of await mirrorSet(repo)) {
+    const hosts = new Set(hostsNamed(revision).map(({ host }) => host));
+    hosts.delete(localHost);
+    for (const host of hosts) found.push({ revision, host });
+  }
+  return found;
 }

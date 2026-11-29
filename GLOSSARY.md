@@ -58,4 +58,4 @@ Terms Pod uses. Orca's words keep Orca's meaning.
 - **Recovery step**: an event that retries, resumes, takes over, or releases work on a Run.
 - **Standup**: the operator's daily sitting. `pod standup` prints its agenda, and `pod standup done` or `pod standup skip` records the one `standup` event of the day, which also ends the attention pause on every host.
 - **Open question**: a worker's `escalation` or `question` delivery, or a runtime notice, on an open Run Dispatch that no `reply` event answers yet. `pod check` names it and `pod reply` answers it.
-- **Database kind**: `url`, a database the operator names by URL, or `local`, the Postgres server Pod manages under `db.dir`. The host profile's `db.kind` sets it; without one, a profile naming `db.url_env` or a set URL credential means `url`, and otherwise `local`.
+- **Database kind**: `url`, a database the operator names by URL, or `local`, the Postgres server Pod manages under `db.dir`. The host profile's `db.kind` sets it; without one, a profile naming `db.url_env` or a set URL credential means `url`, and otherwise `local`. A `local` database serves one host, the profile's `host_id`.
