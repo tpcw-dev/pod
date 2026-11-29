@@ -1,13 +1,12 @@
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import { serviceKinds } from "../core/config/service-kinds.ts";
 import { receiptLog } from "../core/ledger/receipts.ts";
 import { docsSectionNotFound, type Section } from "../core/ports/docs.ts";
+import { openDatabase } from "./database.ts";
 import { docsFor } from "./docs.ts";
 import { PodError, throwRecordRefusal } from "./errors.ts";
 import {
   credentialStep,
-  databaseUrl,
   readHostProfile,
 } from "./host-profile.ts";
 
@@ -50,7 +49,7 @@ export function renderSection(section: Section): string {
 
 export async function docsRead(input: DocsReadInput): Promise<Section> {
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const log = receiptLog(connection.db, host.hostId);
     const { docsKind } = await serviceKinds(connection.db);

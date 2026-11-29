@@ -358,9 +358,10 @@ test("config id prints the id with no database", () => {
   });
   const apply = run(["config", "apply", path], env);
   expect(apply.status).toBe(2);
-  expect(JSON.parse(apply.stdout).error).toMatchObject({
+  expect(JSON.parse(apply.stdout).error).toEqual({
     code: "usage",
-    message: "POD_DB_URL is not set",
+    message: `no local database is initialised in ${join(env["POD_HOME"] ?? "", "db")}`,
+    nextSteps: ["pod db start"],
   });
 });
 

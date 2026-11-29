@@ -9,7 +9,6 @@ import {
 import { dirname, join } from "node:path";
 import { stringify } from "yaml";
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import {
   applyConfig,
   revisionRef,
@@ -33,10 +32,10 @@ import {
   type Revision,
 } from "../core/domain/config.ts";
 import type { Repo } from "../core/ports/db.ts";
+import { openDatabase } from "./database.ts";
 import { parseTarget, setEdit, unsetEdit } from "./config-set.ts";
 import { exitFor, PodError, schemaError, usageError } from "./errors.ts";
 import {
-  databaseUrl,
   readHostProfile,
   type HostSettings,
 } from "./host-profile.ts";
@@ -274,7 +273,7 @@ export async function configApply(
   const envelope = readEnvelope(file);
   const flags = activationFlags(input, envelope);
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     await refuseRoadmap(envelope, connection.db);
     const identity = await configWriter(connection.db, host, flags !== null);
@@ -341,7 +340,7 @@ export async function configSet(
   const from = fromRev(input.from, kind, name);
   const activate = input.activate === true;
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const identity = await configWriter(connection.db, host, activate);
     const derived = await deriveSet(connection.db, {
@@ -428,7 +427,7 @@ export async function configActivate(
   const { kind, name, rev } = parseRef(ref);
   const expected = expectedFlag(input["expected-revision"]);
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const identity = await configWriter(connection.db, host, true);
     const revision = await connection.db.getRevisionByRef(kind, name, rev);
@@ -543,7 +542,7 @@ async function exportAll(
     throw usageError(`${dir} is not a directory`, [
       "set mirror_dir in the host profile to a directory",
     ]);
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const result: z.infer<typeof ExportAllOutput> = {
       dir,
@@ -587,7 +586,7 @@ async function exportOne(
   out: string,
 ): Promise<z.infer<typeof ExportOneOutput>> {
   const { kind, name, rev } = parseRef(ref);
-  const connection = connect(databaseUrl(readHostProfile()));
+  const connection = await openDatabase(readHostProfile());
   try {
     const revision = await connection.db.getRevisionByRef(kind, name, rev);
     if (revision === null)
@@ -646,7 +645,7 @@ export async function configGet(
   const [target] = input.args;
   const { kind, name } = parseTarget(target);
   const { scope, scope_ref } = getScope(kind, name, input.scope);
-  const connection = connect(databaseUrl(readHostProfile()));
+  const connection = await openDatabase(readHostProfile());
   try {
     const active = await connection.db.getActivation({
       scope,
@@ -708,7 +707,7 @@ export async function configList(
     scope: "global" as const,
     scope_ref: "",
   };
-  const connection = connect(databaseUrl(readHostProfile()));
+  const connection = await openDatabase(readHostProfile());
   try {
     const active = await connection.db.listActivations(
       kind.data,

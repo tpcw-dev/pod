@@ -1,7 +1,6 @@
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import {
   checkObserve,
   checkPass,
@@ -39,6 +38,7 @@ import {
 import { canonicalJson, sha256Hex } from "../core/config/canonical-json.ts";
 import { CloseReport, CloseResult } from "../core/domain/close.ts";
 import { closeRun } from "../core/run/close.ts";
+import { openDatabase } from "./database.ts";
 import { actorOf, writerOf } from "./identity.ts";
 import { runCreate } from "../core/run/create.ts";
 import { LaunchResult, runLaunch } from "../core/run/launch.ts";
@@ -53,7 +53,6 @@ import {
 import { codeHostFor } from "./code-host.ts";
 import { gitStatus, realGit, worktreeStatus } from "./git.ts";
 import {
-  databaseUrl,
   podHome,
   readCredentials,
   readHostProfile,
@@ -77,7 +76,7 @@ export async function withOrca<R extends { ok: true }>(
   work: (wiring: Wiring) => Promise<R | Refused>,
 ): Promise<R> {
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const log = receiptLog(connection.db, host.hostId);
     const kinds = await serviceKinds(connection.db);

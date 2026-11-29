@@ -1,6 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import {
   globalProject,
   projectProfiles,
@@ -41,6 +40,7 @@ import { readLog } from "../core/operate/log.ts";
 import { planDigest } from "../core/plan/plan.ts";
 import { Held, Ranked } from "../core/domain/plan.ts";
 import { waitingOn } from "../core/process/waiting.ts";
+import { openDatabase } from "./database.ts";
 import {
   guardrailCodes,
   PodError,
@@ -48,7 +48,6 @@ import {
   usageError,
 } from "./errors.ts";
 import {
-  databaseUrl,
   readCredentials,
   readHostProfile,
   type HostSettings,
@@ -590,7 +589,7 @@ async function readBriefParts(
   const externalId = arg === undefined ? null : arg.slice("story:".length);
   const project = input.project ?? null;
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   const db = connection.db;
   try {
     const drift = wanted.has("drift")

@@ -10,6 +10,7 @@ const HostProfile = z.looseObject({
   host_id: z.string().min(1).default("local"),
   db: z
     .looseObject({
+      kind: z.enum(["url", "local"]).optional(),
       url_env: z.string().min(1).default("POD_DB_URL"),
       dir: z.string().min(1).optional(),
     })
@@ -29,8 +30,13 @@ const HostProfile = z.looseObject({
     .prefault({}),
 });
 
+export type DbKind = "url" | "local";
+export type DbKindReason = "profile" | "url_env" | "credential" | "default";
+
 export interface HostSettings {
   hostId: string;
+  dbKind: DbKind | null;
+  urlEnvNamed: boolean;
   urlEnv: string;
   credentialsFile: string;
   mirrorDir: string;
@@ -58,6 +64,12 @@ function readProfileText(path: string): string | null {
   }
 }
 
+function urlEnvNamed(raw: unknown): boolean {
+  if (typeof raw !== "object" || raw === null) return false;
+  const db = (raw as Record<string, unknown>)["db"];
+  return typeof db === "object" && db !== null && "url_env" in db;
+}
+
 export function readHostProfile(): HostSettings {
   const path = profilePath();
   const text = readProfileText(path);
@@ -73,6 +85,8 @@ export function readHostProfile(): HostSettings {
     throw schemaError(`${path} carries moved host profile fields`, moved);
   return {
     hostId: parsed.data.host_id,
+    dbKind: parsed.data.db.kind ?? null,
+    urlEnvNamed: urlEnvNamed(raw),
     urlEnv: parsed.data.db.url_env,
     credentialsFile: resolve(
       podHome(),
@@ -214,4 +228,16 @@ export function databaseUrl(settings: HostSettings): string {
   throw usageError(`${settings.urlEnv} is not set${where}`, [
     credentialStep(settings, settings.urlEnv, "database URL"),
   ]);
+}
+
+export function databaseKind(settings: HostSettings): {
+  kind: DbKind;
+  reason: DbKindReason;
+} {
+  if (settings.dbKind !== null)
+    return { kind: settings.dbKind, reason: "profile" };
+  if (settings.urlEnvNamed) return { kind: "url", reason: "url_env" };
+  if (readCredentials(settings).get(settings.urlEnv) !== null)
+    return { kind: "url", reason: "credential" };
+  return { kind: "local", reason: "default" };
 }

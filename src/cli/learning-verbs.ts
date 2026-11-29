@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import {
   addLearning,
   learningIdentity,
@@ -16,8 +15,9 @@ import {
   type LearningFilter,
 } from "../core/domain/learning.ts";
 import type { Refusal } from "../core/domain/outcome.ts";
+import { openDatabase } from "./database.ts";
 import { PodError, exitFor, schemaError, usageError } from "./errors.ts";
-import { databaseUrl, readHostProfile } from "./host-profile.ts";
+import { readHostProfile } from "./host-profile.ts";
 import { writerOf } from "./identity.ts";
 import { parseYaml, readText } from "./yaml-file.ts";
 
@@ -128,7 +128,7 @@ export async function learningAdd(
   if (given !== undefined && given !== derived)
     throw usageError(`--op-key must be ${derived}`, [derived]);
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const outcome = await addLearning(connection.db, {
       row,
@@ -167,7 +167,7 @@ export async function learningImport(
   if (!accepted.ok)
     throw schemaError(`${path} fails the learning import schema`, accepted.issues);
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const need = {
       what: "learning import",
@@ -246,7 +246,7 @@ export async function learningQuery(
   if (input.area !== undefined) filter.area = areaFlag(input.area);
   if (input.project !== undefined) filter.project = input.project;
   const host = readHostProfile();
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     const rows = await connection.db.listLearnings(filter);
     return { learnings: rows.map(printRow) };

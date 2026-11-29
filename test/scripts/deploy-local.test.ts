@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, expect, test } from "vitest";
+import { platformPackage } from "../../src/adapters/local-postgres/server.ts";
 
 const script = fileURLToPath(
   new URL("../../scripts/deploy-local.sh", import.meta.url),
@@ -226,6 +227,7 @@ test("no global bin directory is refused before the build and before any tag", (
 
 test("an unset database URL or a malformed host profile is refused before the build and before any tag", () => {
   delete env["POD_DB_URL"];
+  writeFileSync(join(root, "pod-home", "host.yaml"), "db:\n  kind: url\n");
   const unset = deploy();
   expect(unset.status).not.toBe(0);
   expect(unset.stderr).toContain("refused: POD_DB_URL is not set");
@@ -237,6 +239,20 @@ test("an unset database URL or a malformed host profile is refused before the bu
   expect(tags(work)).toBe("");
   expect(stubCalls()).toEqual(["bin --global", "bin --global"]);
 });
+
+test.skipIf(
+  platformPackage(process.platform, process.arch) === null ||
+    process.getuid?.() === 0,
+)(
+  "with the local kind the preflight passes when the platform binaries are found, and db migrate runs",
+  () => {
+    delete env["POD_DB_URL"];
+    const result = deploy();
+    expect(result.status, result.stderr).toBe(0);
+    expect(tags(work)).toBe("v1.2.3");
+    expect(stubCalls()).toEqual(deployCalls);
+  },
+);
 
 test("a failed migrate is refused with db migrate failed, leaves the linked build, and writes no tag", () => {
   writeFileSync(migrateFails, "");

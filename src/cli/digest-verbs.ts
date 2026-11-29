@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { connect } from "../adapters/postgres/connection.ts";
 import { decideDigest } from "../core/digest/decide.ts";
 import { postDigest } from "../core/digest/post.ts";
 import { prepareDigest } from "../core/digest/prepare.ts";
@@ -8,8 +7,9 @@ import { acceptProposalFile, Verdict } from "../core/domain/digest.ts";
 import type { Refusal } from "../core/domain/outcome.ts";
 import { Watermark } from "../core/domain/tick.ts";
 import type { Db } from "../core/ports/db.ts";
+import { openDatabase } from "./database.ts";
 import { PodError, exitFor, schemaError, usageError } from "./errors.ts";
-import { databaseUrl, readHostProfile } from "./host-profile.ts";
+import { readHostProfile } from "./host-profile.ts";
 import { actorOf, needsPerson, writerOf } from "./identity.ts";
 import { parseYaml, readText } from "./yaml-file.ts";
 
@@ -26,7 +26,7 @@ async function withDb<T>(
   work: (db: Db, hostId: string) => Promise<T>,
   host = readHostProfile(),
 ): Promise<T> {
-  const connection = connect(databaseUrl(host));
+  const connection = await openDatabase(host);
   try {
     return await work(connection.db, host.hostId);
   } finally {

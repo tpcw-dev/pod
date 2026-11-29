@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { PodError } from "../src/cli/errors.ts";
 import {
+  databaseKind,
   databaseUrl,
   readCredentials,
   readHostProfile,
@@ -31,6 +32,8 @@ function home(profile: string | null): void {
 }
 
 const defaults = () => ({
+  dbKind: null,
+  urlEnvNamed: false,
   credentialsFile: join(process.env["POD_HOME"] ?? "", "credentials"),
   mirrorDir: join(process.env["POD_HOME"] ?? "", "mirror"),
   dbDir: join(process.env["POD_HOME"] ?? "", "db"),
@@ -68,6 +71,7 @@ test("db.url_env names the variable", () => {
   expect(readHostProfile()).toEqual({
     ...defaults(),
     hostId: "local",
+    urlEnvNamed: true,
     urlEnv: "X",
   });
 });
@@ -444,4 +448,62 @@ test("an exported credential name is a warning when the credentials file exists"
   expect(readCredentials(readHostProfile()).warnings()).toEqual([
     "POD_DB_URL is exported in this session; Seats inherit it. Remove it from the session environment",
   ]);
+});
+
+test("an explicit db.kind wins over a set URL credential", () => {
+  home("db:\n  kind: local\n");
+  vi.stubEnv("POD_DB_URL", "postgres://example/pod");
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  expect(databaseKind(readHostProfile())).toEqual({
+    kind: "local",
+    reason: "profile",
+  });
+});
+
+test("a profile that names db.url_env is url even when the credential is unset", () => {
+  home("db:\n  url_env: POD_DB_URL\n");
+  vi.stubEnv("POD_DB_URL", "");
+  expect(databaseKind(readHostProfile())).toEqual({
+    kind: "url",
+    reason: "url_env",
+  });
+});
+
+test("a set URL credential is url when the profile names no kind", () => {
+  home(null);
+  vi.stubEnv("POD_DB_URL", "postgres://example/pod");
+  vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  expect(databaseKind(readHostProfile())).toEqual({
+    kind: "url",
+    reason: "credential",
+  });
+  home(null);
+  vi.stubEnv("POD_DB_URL", "");
+  const path = join(process.env["POD_HOME"] ?? "", "credentials");
+  writeFileSync(path, "POD_DB_URL=postgres://example/pod\n", { mode: 0o600 });
+  expect(databaseKind(readHostProfile())).toEqual({
+    kind: "url",
+    reason: "credential",
+  });
+});
+
+test("no URL credential and no db.kind is local", () => {
+  home(null);
+  vi.stubEnv("POD_DB_URL", "");
+  expect(databaseKind(readHostProfile())).toEqual({
+    kind: "local",
+    reason: "default",
+  });
+});
+
+test("an unknown db.kind is schema_invalid", () => {
+  for (const value of ["other", '""', "", "1"]) {
+    home(`db:\n  kind: ${value}\n`);
+    expect(() => readHostProfile()).toThrow(
+      expect.objectContaining({
+        code: "schema_invalid",
+        nextSteps: [expect.stringMatching(/^db\.kind: /)],
+      }),
+    );
+  }
 });
