@@ -6,6 +6,7 @@ const sideEffectVerbs = [
   "db migrate",
   "db start",
   "db stop",
+  "db restore",
   "config apply",
   "config set",
   "config activate",
@@ -110,6 +111,8 @@ const extraVerbs = [
   { story: "S27a", name: "db start", sideEffect: "host" },
   { story: "S27a", name: "db status", sideEffect: "none" },
   { story: "S27a", name: "db stop", sideEffect: "host" },
+  { story: "S27c", name: "db backup", sideEffect: "none" },
+  { story: "S27c", name: "db restore", sideEffect: "ledger" },
 ] as const;
 
 function trim(value: string): string {
@@ -188,7 +191,7 @@ test("the tick row names --agenda meta and --slot", () => {
 test("the contract copies the bypass paragraphs", () => {
   const spec = readFileSync("docs/tech-spec.md", "utf8").split("\n");
   const contract = readFileSync("docs/contract.md", "utf8").split("\n");
-  for (const lineNumber of [938, 940, 942]) {
+  for (const lineNumber of [941, 943, 945]) {
     const line = spec[lineNumber - 1];
     expect(line?.length).toBeGreaterThan(0);
     expect(contract).toContain(line);

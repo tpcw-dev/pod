@@ -14,7 +14,7 @@ export type MigrateResult =
   | { kind: "ok"; journal: number; applied: number }
   | { kind: "journal_mismatch"; unknown: string[] };
 
-function journalHashes(folder: string): string[] {
+export function journalHashes(folder: string): string[] {
   const journal = Journal.parse(
     JSON.parse(readFileSync(join(folder, "meta", "_journal.json"), "utf8")),
   );
@@ -25,7 +25,9 @@ function journalHashes(folder: string): string[] {
   );
 }
 
-async function appliedHashes(sql: postgres.Sql): Promise<string[]> {
+export async function appliedHashes(
+  sql: postgres.Sql | postgres.TransactionSql,
+): Promise<string[]> {
   const [found] = await sql<{ table: string | null }[]>`
     select to_regclass('drizzle.__drizzle_migrations')::text as table`;
   if (found?.table === null || found === undefined) return [];

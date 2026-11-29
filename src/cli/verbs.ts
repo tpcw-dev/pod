@@ -119,9 +119,15 @@ import {
   deployRecordVerb,
 } from "./deploy-verbs.ts";
 import {
+  DbBackupInput,
+  DbBackupOutput,
+  dbBackup,
   DbMigrateInput,
   DbMigrateOutput,
   dbMigrate,
+  DbRestoreInput,
+  DbRestoreOutput,
+  dbRestore,
   DbStartInput,
   DbStartOutput,
   dbStart,
@@ -331,6 +337,17 @@ export const verbs: readonly VerbRow<unknown, unknown>[] = [
     evidenceRequired: ["a config kind"],
   }),
   row({
+    name: "db backup",
+    input: DbBackupInput,
+    output: DbBackupOutput,
+    handler: dbBackup,
+    sideEffect: "none",
+    cancelBy: ["nobody"],
+    evidenceRequired: [
+      "a reachable database or, under the local kind, an initialised db.dir",
+    ],
+  }),
+  row({
     name: "db migrate",
     input: DbMigrateInput,
     output: DbMigrateOutput,
@@ -339,6 +356,17 @@ export const verbs: readonly VerbRow<unknown, unknown>[] = [
     cancelBy: ["nobody"],
     evidenceRequired: [
       "a reachable database or, under the local kind, a supported platform, and a `db/migrations/` journal that matches the applied-migrations table",
+    ],
+  }),
+  row({
+    name: "db restore",
+    input: DbRestoreInput,
+    output: DbRestoreOutput,
+    handler: dbRestore,
+    sideEffect: "ledger",
+    cancelBy: ["nobody"],
+    evidenceRequired: [
+      "a backup file whose journal equals the code's journal, and a target database with no rows in `config` or `ledger`",
     ],
   }),
   row({

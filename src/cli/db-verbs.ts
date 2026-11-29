@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import pkg from "../../package.json" with { type: "json" };
 import {
   serverStatus,
   serverVersion,
@@ -9,10 +10,20 @@ import {
   stopServer,
   type ServerStatus,
 } from "../adapters/local-postgres/server.ts";
-import { migrate } from "../adapters/postgres/migrate.ts";
+import {
+  BackupCopyFailed,
+  BackupExists,
+  BackupFileInvalid,
+  BackupUnreadable,
+  readBackupHeader,
+  restoreBackup,
+  writeBackup,
+  type HeaderRead,
+} from "../adapters/postgres/backup.ts";
+import { journalHashes, migrate } from "../adapters/postgres/migrate.ts";
 import { databaseUrlFor, onLocalServer } from "./database.ts";
-import { PodError } from "./errors.ts";
-import { databaseKind, readHostProfile } from "./host-profile.ts";
+import { PodError, usageError } from "./errors.ts";
+import { databaseKind, podHome, readHostProfile } from "./host-profile.ts";
 
 export function migrationsFolder(): string {
   let dir = dirname(fileURLToPath(import.meta.url));
@@ -30,7 +41,14 @@ export const DbMigrateInput = z.strictObject({ args: z.tuple([]) });
 export const DbMigrateOutput = z.object({ journal: z.int(), applied: z.int() });
 
 export async function dbMigrate(): Promise<z.infer<typeof DbMigrateOutput>> {
-  const url = await databaseUrlFor(readHostProfile(), { initialise: true });
+  return migrateOrRefuse(
+    await databaseUrlFor(readHostProfile(), { initialise: true }),
+  );
+}
+
+async function migrateOrRefuse(
+  url: string,
+): Promise<z.infer<typeof DbMigrateOutput>> {
   const result = await migrate(url, migrationsFolder());
   if (result.kind === "journal_mismatch")
     throw new PodError(
@@ -128,4 +146,135 @@ export function dbStop(): Promise<z.infer<typeof DbStopOutput>> {
     const { state } = await serverStatus(dir);
     return { stopped, state, dir };
   });
+}
+
+const TableRows = z.object({ name: z.string(), rows: z.int() });
+export const DbBackupInput = z.strictObject({ args: z.tuple([]) });
+export const DbBackupOutput = z.object({
+  file: z.string(),
+  bytes: z.int(),
+  kind: z.enum(["url", "local"]),
+  journal: z.int(),
+  tables: z.array(TableRows),
+});
+export const DbRestoreInput = z.strictObject({ args: z.tuple([z.string()]) });
+export const DbRestoreOutput = z.object({
+  file: z.string(),
+  kind: z.enum(["url", "local"]),
+  journal: z.int(),
+  migrated: z.int(),
+  tables: z.array(TableRows),
+  sequences: z.array(z.object({ name: z.string(), next: z.int() })),
+});
+
+function copyFailed(error: BackupCopyFailed): PodError {
+  return new PodError(
+    "failed",
+    1,
+    error.message,
+    error.ownership
+      ? ["restore as the role that owns the tables"]
+      : [
+          "the target holds no restored row; run pod db restore again with a whole file",
+        ],
+  );
+}
+
+export async function dbBackup(): Promise<z.infer<typeof DbBackupOutput>> {
+  const settings = readHostProfile();
+  const { kind } = databaseKind(settings);
+  const url = await databaseUrlFor(settings, { initialise: false });
+  const dir = join(podHome(), "backups");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  try {
+    const written = await writeBackup(url, {
+      dir,
+      kind,
+      podVersion: pkg.version,
+      now: new Date(),
+    });
+    return { ...written, kind };
+  } catch (error) {
+    if (error instanceof BackupExists)
+      throw new PodError("failed", 1, error.message, [
+        "run pod db backup again after a second",
+      ]);
+    if (error instanceof BackupCopyFailed) throw copyFailed(error);
+    throw error;
+  }
+}
+
+async function readHeader(file: string): Promise<HeaderRead> {
+  try {
+    return await readBackupHeader(file);
+  } catch (error) {
+    if (error instanceof BackupUnreadable)
+      throw usageError(error.message, ["pod db backup"]);
+    if (error instanceof BackupFileInvalid)
+      throw usageError(`${file} is not a pod backup: ${error.message}`, [
+        "pod db backup",
+      ]);
+    throw error;
+  }
+}
+
+export async function dbRestore(
+  input: z.infer<typeof DbRestoreInput>,
+): Promise<z.infer<typeof DbRestoreOutput>> {
+  const file = resolve(input.args[0]);
+  const read = await readHeader(file);
+  const { header } = read;
+  const known = journalHashes(migrationsFolder());
+  if (header.journal.join(",") !== known.join(","))
+    throw new PodError(
+      "journal_mismatch",
+      3,
+      `${file} was written by a pod whose migrations differ from this one`,
+      [
+        `restore ${file} with pod ${header.pod_version}`,
+        "then run pod db migrate with this pod",
+      ],
+    );
+  const settings = readHostProfile();
+  const { kind } = databaseKind(settings);
+  const url = await databaseUrlFor(settings, { initialise: false });
+  const { applied } = await migrateOrRefuse(url);
+  let result;
+  try {
+    result = await restoreBackup(url, file, read);
+  } catch (error) {
+    if (error instanceof BackupCopyFailed) throw copyFailed(error);
+    throw error;
+  }
+  switch (result.kind) {
+    case "not_empty":
+      throw new PodError(
+        "restore_target_not_empty",
+        3,
+        `the target database has rows in ${result.tables.slice(0, 5).join(", ")}`,
+        [
+          "restore into an empty database, or point POD_HOME or the profile at one",
+        ],
+      );
+    case "schema_mismatch":
+      throw new PodError(
+        "journal_mismatch",
+        3,
+        `${result.table} differs between ${file} and the target database`,
+        [
+          `restore ${file} with pod ${header.pod_version}`,
+          "then run pod db migrate with this pod",
+        ],
+      );
+    case "ok":
+      return {
+        file,
+        kind,
+        journal: header.journal.length,
+        migrated: applied,
+        tables: result.tables,
+        sequences: result.sequences,
+      };
+  }
 }

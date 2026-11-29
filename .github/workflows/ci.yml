@@ -27,7 +27,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v5.2.2
-      - run: pg_dump --version
       - run: pnpm install --frozen-lockfile
       - name: scope scan
         env:
