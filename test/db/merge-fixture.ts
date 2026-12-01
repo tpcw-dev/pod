@@ -24,8 +24,17 @@ export const mergeGates = {
 };
 export const mergePrincipals = { human: { tracker_account: "keeper-1" } };
 
-export function mergeProcess(withPr = false, rework = 3) {
+export function mergeProcess(withPr = false, rework = 3, mergeFirst = false) {
   const above = withPr ? "pr" : "review";
+  const pr = withPr
+    ? [{ id: "pr", type: "worker", role: "developer", needs: ["review"] }]
+    : [];
+  const merge = {
+    id: "merge",
+    type: "human_wait",
+    needs: [above],
+    gate: "merge",
+  };
   return {
     summary: "implement, review, merge, land",
     selector: { stage: "impl", size: ["xs", "s"] },
@@ -39,10 +48,7 @@ export function mergeProcess(withPr = false, rework = 3) {
         needs: ["implement"],
         gate: "review",
       },
-      ...(withPr
-        ? [{ id: "pr", type: "worker", role: "developer", needs: ["review"] }]
-        : []),
-      { id: "merge", type: "human_wait", needs: [above], gate: "merge" },
+      ...(mergeFirst ? [merge, ...pr] : [...pr, merge]),
       { id: "land", type: "worker", role: "developer", needs: ["merge"] },
     ],
     edges: [
@@ -103,7 +109,7 @@ export async function push(conn: Connection, sha: string): Promise<void> {
  */
 export async function mergeRun(
   conn: Connection,
-  { withPr = false, rework = 3 } = {},
+  { withPr = false, rework = 3, mergeFirst = false } = {},
 ): Promise<void> {
   await clearDb(conn);
   await activeRevision(conn.db, "policy", "default", {
@@ -115,7 +121,7 @@ export async function mergeRun(
     conn.db,
     "process",
     "merge",
-    mergeProcess(withPr, rework),
+    mergeProcess(withPr, rework, mergeFirst),
   );
   const { orca, log } = replay(conn, [
     ok("run-create", { run: { id: "run_1" } }),

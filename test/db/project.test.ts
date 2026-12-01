@@ -12,8 +12,15 @@ import { parseYaml } from "../../src/cli/yaml-file.ts";
 import { revisionId } from "../../src/core/config/canonical-json.ts";
 import { RevisionEnvelope } from "../../src/core/domain/config.ts";
 import { TaskTransitionInvalid } from "../../src/core/domain/task-state.ts";
-import { applyOutcome, recordOutcome } from "../../src/core/process/project.ts";
-import type { Outcome } from "../../src/core/process/schema.ts";
+import {
+  applyOutcome,
+  recordOutcome,
+  reworkPath,
+} from "../../src/core/process/project.ts";
+import type {
+  Outcome,
+  Step as ProcessStep,
+} from "../../src/core/process/schema.ts";
 import { runCreate } from "../../src/core/run/create.ts";
 import { receiptLog } from "../../src/core/ledger/receipts.ts";
 import {
@@ -23,7 +30,7 @@ import {
   type TempEntry,
 } from "../orca/temp-fixtures.ts";
 import { clearDb, describeDb, openDb, resetDb } from "./helpers.ts";
-import { created, mergeRun } from "./merge-fixture.ts";
+import { created, mergeProcess, mergeRun } from "./merge-fixture.ts";
 import { events, freshRun, replay, taskState } from "./run-fixture.ts";
 import { activeRevision, crewValue } from "./seed.ts";
 
@@ -487,6 +494,43 @@ describeDb("applyOutcome", () => {
       });
       expect(await conn.db.getTask("task_l")).toMatchObject({
         deps: ["task_m2"],
+      });
+    });
+
+    test("a FAIL re-arms the path in needs order when the process lists a step before the steps it needs", async () => {
+      const steps = mergeProcess(true, 3, true).steps as ProcessStep[];
+      expect(
+        reworkPath(steps, "merge", "review", ["implement", "review"]).map(
+          (step) => step.id,
+        ),
+      ).toEqual(["pr", "merge"]);
+      await mergeRun(conn, { withPr: true, mergeFirst: true });
+      await setState("task_m", "delivered");
+      const result = await apply(
+        [
+          ...mergeCreates.slice(0, 2),
+          ok("task-create", { task: { id: "task_p2", status: "pending" } }, [
+            ...deps(["task_r2"]),
+            "--task-title",
+            "pr",
+          ]),
+          ok("task-create", { task: { id: "task_m2", status: "pending" } }, [
+            ...deps(["task_p2"]),
+            "--task-title",
+            "merge",
+          ]),
+        ],
+        "task_m",
+        "FAIL",
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        result: { created: ["task_i2", "task_r2", "task_p2", "task_m2"] },
+      });
+      expect(await conn.db.getTask("task_m2")).toMatchObject({
+        rework_of: "task_m",
+        deps: ["task_p2"],
+        state: "pending",
       });
     });
 
