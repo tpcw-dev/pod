@@ -125,6 +125,7 @@ describeDb("pod tick escalations and needs_human lines", () => {
       codeHost: makeFixtureCodeHost(),
       git: fakeGit(),
       actor: "person:operator-1",
+      person: true,
     };
   }
 

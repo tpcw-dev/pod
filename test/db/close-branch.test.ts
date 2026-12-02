@@ -183,6 +183,7 @@ describeDb("pod run close branches", () => {
       codeHost: makeFixtureCodeHost(fixture ?? {}),
       git: realGit,
       actor: "person:operator-1",
+      person: true,
       ...rest,
     });
   }

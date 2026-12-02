@@ -40,6 +40,8 @@ export interface SettleInput {
 }
 
 export interface AbandonInput extends SettleInput {
+  /** The caller of this close, which may differ from the actor that started the abandon. */
+  caller: string;
   person: boolean;
   policy: unknown;
   process: unknown;
@@ -278,6 +280,8 @@ function workerFields(row: WorkerRow | undefined): Record<string, Json> {
   };
 }
 
+export type Settled = { ok: true; settled: string[] };
+
 /** Settles each open worker Dispatch of the Run, leaving its Task where it is; a live stop that must wait refuses before an ended or absent one settles. With only "this_host", Dispatches started on another host are left out. */
 export async function settleOpen(
   db: Db,
@@ -285,7 +289,7 @@ export async function settleOpen(
   log: ReceiptLog,
   run: Run,
   input: SettleInput,
-): Promise<string[] | Refused> {
+): Promise<Settled | Refused> {
   let open = await openDispatches(db, run);
   if (input.only === "this_host") {
     const here: Dispatch[] = [];
@@ -293,7 +297,7 @@ export async function settleOpen(
       if ((await hostOf(db, row)) === input.host) here.push(row);
     open = here;
   }
-  if (open.length === 0) return [];
+  if (open.length === 0) return { ok: true, settled: [] };
   const foreign = await foreignHosts(db, open, input);
   if (foreign !== null) return foreign;
   const workers = memoWorkers(orca, run.run_id);
@@ -331,7 +335,7 @@ export async function settleOpen(
     await settleStopped(db, run, row, workerFields(found), input);
     settled.push(row.dispatch_id);
   }
-  return settled;
+  return { ok: true, settled };
 }
 
 async function heldLaunches(
@@ -344,10 +348,11 @@ async function heldLaunches(
     .map((row) => `launch ${row.op_key} is ${row.status}: pod check`);
 }
 
+/** Writes the run-wide cancel event once, and on every call moves each open Task to hold and then superseded, so a Task created after the first record is ended too. */
 async function record(
   db: Db,
   run: Run,
-  input: AbandonInput,
+  input: SettleInput,
 ): Promise<Refused | null> {
   const hosts = new Set([run.host]);
   for (const row of await db.listDispatches(run.run_id))
@@ -358,7 +363,6 @@ async function record(
     if (current === null) throw new Error(`Run ${run.run_id} vanished`);
     if (current.owner_generation !== input.generation)
       return generationRefusal(run, input.generation, current.owner_generation);
-    if ((await abandonRecord(tx, run.run_id)) !== null) return null;
     const tasks = await tx.listTasks(run.run_id);
     const launches = await heldLaunches(tx, tasks);
     if (launches.length > 0)
@@ -368,42 +372,52 @@ async function record(
         [...launches, closeCommand(input)],
       );
     const open = tasks.filter((task) => !finishedTasks.includes(task.state));
-    const fence = await fenceRecord(tx, run.run_id);
-    const stopped =
-      fence === null
-        ? []
-        : (await tx.listEvents(run.run_id, "stop")).flatMap((event) =>
-            event.id > fence.id &&
-            event.dispatch_id !== null &&
-            event.dispatch_id !== run.coordinator_dispatch_id
-              ? [event.dispatch_id]
-              : [],
-          );
-    await tx.appendEvent({
-      type: "cancel",
-      ts: input.now(),
-      host: input.host,
-      run_id: run.run_id,
-      task_id: null,
-      dispatch_id: null,
-      op_key: null,
-      payload: Json.parse({
-        reason: abandonReason,
-        text: input.reason,
-        actor: input.actor,
-        tasks: open.map((task) => ({
-          task_id: task.task_id,
-          from: task.state,
-        })),
-        dispatches: [...new Set(stopped)],
-      }),
-      source: { kind: "command", verb: "run close" },
-    });
+    if ((await abandonRecord(tx, run.run_id)) === null)
+      await appendCancel(tx, run, input, open);
     for (const task of open) {
       if (task.state !== "hold") await moveTask(tx, task.task_id, "hold");
       await moveTask(tx, task.task_id, "superseded");
     }
     return null;
+  });
+}
+
+async function appendCancel(
+  tx: Repo,
+  run: Run,
+  input: SettleInput,
+  open: readonly Task[],
+): Promise<void> {
+  const fence = await fenceRecord(tx, run.run_id);
+  const stopped =
+    fence === null
+      ? []
+      : (await tx.listEvents(run.run_id, "stop")).flatMap((event) =>
+          event.id > fence.id &&
+          event.dispatch_id !== null &&
+          event.dispatch_id !== run.coordinator_dispatch_id
+            ? [event.dispatch_id]
+            : [],
+        );
+  await tx.appendEvent({
+    type: "cancel",
+    ts: input.now(),
+    host: input.host,
+    run_id: run.run_id,
+    task_id: null,
+    dispatch_id: null,
+    op_key: null,
+    payload: Json.parse({
+      reason: abandonReason,
+      text: input.reason,
+      actor: input.actor,
+      tasks: open.map((task) => ({
+        task_id: task.task_id,
+        from: task.state,
+      })),
+      dispatches: [...new Set(stopped)],
+    }),
+    source: { kind: "command", verb: "run close" },
   });
 }
 
@@ -417,7 +431,7 @@ async function checks(
   if (gates.length > 0)
     return refuse(
       "activation_needs_person",
-      `${input.actor} is an agent Seat, and Run ${run.run_id} waits at a person's gate: ${gates.join(", ")}`,
+      `${input.caller} is an agent Seat, and Run ${run.run_id} waits at a person's gate: ${gates.join(", ")}`,
       [`a person runs ${hereCommand(input)}`],
     );
   return held(db, run, tasks, input);
@@ -433,8 +447,19 @@ export async function abandonRun(
 ): Promise<Refused | null> {
   const refused = await checks(db, run, input);
   if (refused !== null) return refused;
+  return finishAbandon(db, orca, log, run, input);
+}
+
+/** Settles the Run's open Dispatches, then records the abandon: the cancel event once, and every open Task superseded on each call. A re-run after the cancel event calls it directly. */
+export async function finishAbandon(
+  db: Db,
+  orca: OrcaPort,
+  log: ReceiptLog,
+  run: Run,
+  input: SettleInput,
+): Promise<Refused | null> {
   const settled = await settleOpen(db, orca, log, run, input);
-  if (!Array.isArray(settled)) return settled;
+  if (!settled.ok) return settled;
   return record(db, run, input);
 }
 
@@ -452,7 +477,7 @@ export async function settleForeign(
     if (refused !== null) return refused;
   }
   const settled = await settleOpen(db, orca, log, run, here);
-  if (!Array.isArray(settled)) return settled;
+  if (!settled.ok) return settled;
   const others = new Set<string>();
   for (const row of await openDispatches(db, run)) {
     const host = await hostOf(db, row);
@@ -460,7 +485,7 @@ export async function settleForeign(
   }
   return refuse(
     "wrong_host",
-    `Run ${run.run_id} belongs to host ${run.host}; settled ${settled.length} Dispatch(es) started on ${input.host}`,
+    `Run ${run.run_id} belongs to host ${run.host}; settled ${settled.settled.length} Dispatch(es) started on ${input.host}`,
     [
       ...[...others].sort().map((host) => closeCommand(input, host)),
       closeCommand(input, run.host),

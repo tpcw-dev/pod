@@ -394,14 +394,10 @@ export async function runCloseVerb(
         codeHost: codeHostFor(),
         git: realGit,
         actor: actorOf(identity),
+        person: identity.kind === "person",
         ...(input.abandon === undefined
           ? {}
-          : {
-              abandon: {
-                reason: input.abandon,
-                person: identity.kind === "person",
-              },
-            }),
+          : { abandon: { reason: input.abandon } }),
       });
     },
   );

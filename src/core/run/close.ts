@@ -64,11 +64,11 @@ import { coordinatorStopped } from "./takeover.ts";
 import {
   abandonRecord,
   abandonRun,
+  finishAbandon,
   fenceRecord,
   finishedTasks,
   heldDecisions,
   settleForeign,
-  settleOpen,
 } from "./abandon.ts";
 
 export interface CloseInput {
@@ -85,7 +85,9 @@ export interface CloseInput {
   codeHost: CodeHostPort;
   git: GitPort;
   actor: string;
-  abandon?: { reason: string; person: boolean };
+  /** Whether the caller of this close is a person; an agent Seat may not abandon a Run that waits at a person's gate. */
+  person: boolean;
+  abandon?: { reason: string };
 }
 
 export type Closed = { ok: true; result: CloseResult; opKey: string } | Refused;
@@ -933,9 +935,10 @@ export async function closeRun(
       host: input.host,
       reason: abandon.reason,
       actor: abandon.actor,
+      caller: input.actor,
       now: input.now,
       only: "all" as const,
-      person: input.abandon?.person ?? false,
+      person: input.person,
       policy,
       process,
     };
@@ -947,8 +950,8 @@ export async function closeRun(
     const refused =
       recorded === null
         ? await abandonRun(db, orca, log, run, phase)
-        : await settleOpen(db, orca, log, run, phase);
-    if (refused !== null && !Array.isArray(refused)) return refused;
+        : await finishAbandon(db, orca, log, run, phase);
+    if (refused !== null) return refused;
   }
 
   const dispatches = await db.listDispatches(run.run_id);

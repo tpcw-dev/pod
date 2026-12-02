@@ -80,6 +80,7 @@ function input(over: Partial<CloseInput> = {}): CloseInput {
     codeHost: makeFixtureCodeHost(),
     git: fakeGit(),
     actor: "person:operator-1",
+    person: true,
     ...over,
   };
 }
@@ -1123,7 +1124,7 @@ describeDb("pod run close", () => {
         tracker,
         git: silentGit(),
         codeHost: silentCodeHost(),
-        abandon: { reason, person: true },
+        abandon: { reason },
         ...over,
       };
     }
@@ -1366,7 +1367,7 @@ describeDb("pod run close", () => {
           lost("worker-stop", ["--dispatch", "ctx_1"]),
         ],
         abandoning(fakeTracker(), {
-          abandon: { reason: "$(id) it's `gone`", person: true },
+          abandon: { reason: "$(id) it's `gone`" },
         }),
       );
       if (refused.ok) throw new Error("expected a refusal");
@@ -1740,6 +1741,35 @@ describeDb("pod run close", () => {
       );
     });
 
+    test("a re-run supersedes a Task created after the cancel event and writes no second cancel event", async () => {
+      await launchedRun(conn);
+      const tracker = fakeTracker();
+      tracker.dropPost = true;
+      tracker.postLands = false;
+      await closeRun(
+        conn.db,
+        offline,
+        replay(conn, []).log,
+        input(abandoning(tracker)),
+      );
+      expect(await events(conn, "cancel")).toHaveLength(1);
+      await pendingTask("task_late");
+      tracker.dropPost = false;
+      tracker.postLands = true;
+      const closed = await closeRun(
+        conn.db,
+        offline,
+        replay(conn, []).log,
+        input({ tracker, git: silentGit(), codeHost: silentCodeHost() }),
+      );
+      expect(closed).toMatchObject({
+        ok: true,
+        result: { state: "done", abandoned: reason },
+      });
+      expect(await taskState(conn, "task_late")).toBe("superseded");
+      expect(await events(conn, "cancel")).toHaveLength(1);
+    });
+
     test("after an abandoned close, pod dispatch and pod retry on the Run refuse task_not_ready", async () => {
       await dispatched(conn, "ctx_1");
       await close([listed([])], abandoning(fakeTracker()));
@@ -1793,7 +1823,8 @@ describeDb("pod run close", () => {
         input(
           abandoning(fakeTracker(), {
             actor: "seat:S-1/coordinator",
-            abandon: { reason, person: false },
+            abandon: { reason },
+            person: false,
           }),
         ),
       );
@@ -1858,6 +1889,59 @@ describeDb("pod run close", () => {
         expect(await conn.db.listGateReceipts("run_1")).toEqual([]);
       });
 
+      test("after a waiting stop, a plain re-run finishes for a person and refuses an agent Seat naming that Seat", async () => {
+        await atMerge();
+        await seatDispatch("ctx_live", "id:repo-1::/w/live", "local");
+        const waited = await close(
+          [
+            ok(
+              "worker-list",
+              workers([{ dispatchId: "ctx_live", workerState: "running" }]),
+              runArgv,
+            ),
+            lost("worker-stop", ["--dispatch", "ctx_live"]),
+          ],
+          abandoning(fakeTracker()),
+        );
+        expect(waited).toMatchObject({
+          ok: false,
+          refusal: { code: "owed_work" },
+        });
+        expect(await events(conn, "cancel")).toEqual([]);
+        const before = await ledger();
+        const agent = await close([], {
+          actor: "seat:S-1/coordinator",
+          person: false,
+          git: silentGit(),
+          codeHost: silentCodeHost(),
+        });
+        expect(agent).toMatchObject({
+          ok: false,
+          refusal: { code: "activation_needs_person" },
+        });
+        if (!agent.ok) {
+          expect(agent.refusal.message).toContain("seat:S-1/coordinator");
+          expect(agent.refusal.message).not.toContain("person:operator-1");
+        }
+        expect(await ledger()).toEqual(before);
+        const closed = await close(
+          [
+            ok(
+              "worker-list",
+              workers([{ dispatchId: "ctx_live", workerState: "succeeded" }]),
+              runArgv,
+            ),
+          ],
+          { git: silentGit(), codeHost: silentCodeHost() },
+        );
+        expect(closed).toMatchObject({
+          ok: true,
+          result: { state: "done", abandoned: reason },
+        });
+        expect(await taskState(conn, "task_r")).toBe("superseded");
+        expect(await conn.db.listGateReceipts("run_1")).toEqual([]);
+      });
+
       test("an agent Seat's --abandon on a Run waiting at a person's gate is refused before any write", async () => {
         await atMerge();
         const before = await ledger();
@@ -1868,7 +1952,8 @@ describeDb("pod run close", () => {
           input(
             abandoning(fakeTracker(), {
               actor: "seat:S-1/coordinator",
-              abandon: { reason, person: false },
+              abandon: { reason },
+              person: false,
             }),
           ),
         );

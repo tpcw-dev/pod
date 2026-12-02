@@ -78,6 +78,7 @@ describeDb("close-refused", () => {
       codeHost: makeFixtureCodeHost(),
       git: fakeGit(),
       actor: "person:operator-1",
+      person: true,
       ...over,
     });
     const terminal = (handle: string) =>

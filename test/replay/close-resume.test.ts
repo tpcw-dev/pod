@@ -107,6 +107,7 @@ describeDb("close-resume", () => {
       codeHost,
       git,
       actor: "person:operator-1",
+      person: true,
     };
 
     await expect(closeRun(conn.db, orca, log, input)).rejects.toThrow(
