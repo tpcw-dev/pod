@@ -28,7 +28,7 @@ import {
 import { envelope, storeRevision } from "../db/fixtures.ts";
 import { clearDb, describeDb, openDb, resetDb } from "../db/helpers.ts";
 import { fakeGit } from "../db/close-ports.ts";
-import { fakeTracker, trackerStory } from "../db/fake-tracker.ts";
+import { fakeTracker, listedStory, trackerStory } from "../db/fake-tracker.ts";
 import {
   createRun,
   dispatchInput,
@@ -89,6 +89,7 @@ function trigger(text: string): TriggerInput {
 describeDb("operate-day", () => {
   let conn: Connection;
   const triggerIds = new Map<string, number>();
+  let planned: readonly string[] = [];
 
   beforeAll(async () => {
     await resetDb();
@@ -241,6 +242,7 @@ describeDb("operate-day", () => {
     return operateSteps({
       orca,
       tracker: anyStory(),
+      docs: null,
       log,
       codeHost: makeFixtureCodeHost(),
       git: fakeGit(),
@@ -254,6 +256,9 @@ describeDb("operate-day", () => {
 
   function anyStory() {
     const tracker = fakeTracker();
+    tracker.listings["id-widgets"] = planned.map((key) =>
+      listedStory({ ref: { provider: "linear", external_id: key } }),
+    );
     return {
       ...tracker,
       readStory: (ref: StoryRef) => {
@@ -315,8 +320,10 @@ describeDb("operate-day", () => {
     let crashed: { tick_id: string | null; op_keys: string[] } | null = null;
     const ticks: string[] = [];
     for (const call of day) {
-      if (call.plan !== undefined)
+      if (call.plan !== undefined) {
         await publishPlan(conn, new Date(call.at), "person:human", call.plan);
+        planned = call.plan;
+      }
       if (call.crash === true) {
         const planned = await dryRunTick(conn.db, input(call), await steps());
         if (!planned.ok) throw new Error(planned.refusal.message);

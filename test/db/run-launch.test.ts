@@ -16,7 +16,8 @@ import { derivedOpKey } from "../../src/core/ledger/op-key.ts";
 import { receiptLog } from "../../src/core/ledger/receipts.ts";
 import { runCreate } from "../../src/core/run/create.ts";
 import { lost, noCalls, ok, type TempEntry } from "../orca/temp-fixtures.ts";
-import { fakeTracker } from "./fake-tracker.ts";
+import { writeOverride } from "../../src/core/plan/write.ts";
+import { listedStory, type FakeTracker } from "./fake-tracker.ts";
 import { envelope, storeRevision } from "./fixtures.ts";
 import { clearDb, describeDb, openDb, resetDb, runCli } from "./helpers.ts";
 import { createRun, dispatchInput, replay, started } from "./run-fixture.ts";
@@ -26,6 +27,7 @@ import {
   createWorktree,
   fullLaunch,
   lateEvening,
+  launchTracker,
   morning,
   noSender,
   notFound,
@@ -68,18 +70,19 @@ describeDb("pod run launch", () => {
   async function launch(
     entries: readonly TempEntry[],
     over: Partial<LaunchInput> = {},
+    tracker: FakeTracker = launchTracker(),
   ) {
     const log = receiptLog(conn.db, "local");
     if (entries.length === 0)
       return runLaunch(
         conn.db,
-        { orca: noCalls(), tracker: fakeTracker(), log },
+        { orca: noCalls(), tracker, docs: null, log },
         input(over),
       );
     const { orca } = replay(conn, entries);
     const outcome = await runLaunch(
       conn.db,
-      { orca, tracker: fakeTracker(), log },
+      { orca, tracker, docs: null, log },
       input(over),
     );
     if (outcome.ok) orca.assertDone();
@@ -776,7 +779,7 @@ describeDb("pod run launch", () => {
     });
   });
 
-  test("pod run launch needs a coordinator, and refuses a Story the host's plan does not name", async () => {
+  test("pod run launch needs a coordinator, and refuses a Story the host's live plan does not name", async () => {
     await seed();
     const bare = runCli(["run", "launch", "story:S-1"], {
       POD_COORDINATOR: "",
@@ -788,11 +791,106 @@ describeDb("pod run launch", () => {
     const missing = runCli(["run", "launch", "story:S-404"], {
       POD_COORDINATOR: "session-1",
     });
-    expect(missing.status).toBe(3);
+    expect(missing.status).toBe(4);
     expect(missing.json.error).toMatchObject({
-      code: "selector_none",
-      message: "story:S-404 is in no published plan for host local today",
+      code: "tracker_partial",
+      message: "Project widgets read failed: no tracker port.",
     });
+  });
+
+  function holdS1(reason: string) {
+    return writeOverride(conn.db, {
+      host: "local",
+      writer: "local",
+      actor: "person:human",
+      now: morning,
+      request: { kind: "hold", key: "S-1", reason, until: null },
+    });
+  }
+
+  test("a launch with no published plan launches a Story the live plan ranks", async () => {
+    await seed({ publish: false });
+    expect(await launch(fullLaunch)).toMatchObject({
+      ok: true,
+      result: { story: "story:S-1", run_id: "run_1" },
+    });
+  });
+
+  test("a Story the live plan holds for an open blocker is refused selector_none, naming the blocker, with no Orca call", async () => {
+    await seed();
+    const tracker = launchTracker();
+    tracker.listings["id-widgets"] = [listedStory({ blockers: ["S-2"] })];
+    expect(await launch([], {}, tracker)).toEqual({
+      ok: false,
+      refusal: {
+        code: "selector_none",
+        message: "story:S-1 is held on host local today: blocked by S-2",
+        nextSteps: ["pod plan"],
+      },
+    });
+    expect(await operation()).toBeNull();
+  });
+
+  test("a Story the published plan holds is refused by hand too", async () => {
+    await seed();
+    expect(await holdS1("waiting on review")).toMatchObject({ ok: true });
+    expect(await launch([])).toMatchObject({
+      ok: false,
+      refusal: {
+        code: "selector_none",
+        message: "story:S-1 is held on host local today: waiting on review",
+      },
+    });
+    expect(await operation()).toBeNull();
+  });
+
+  test("a Story held for usage and by a pod plan hold is refused selector_none naming the hold's reason", async () => {
+    await seed();
+    await conn.db.insertUsageObservation({
+      provider: "claude",
+      seat: null,
+      window_start: morning,
+      window_end: morning,
+      value: "80",
+      coverage: "measured",
+      observed_at: morning,
+      source: { kind: "usage record", window: "5h", pace: "avoid" },
+    });
+    expect(await holdS1("waiting on review")).toMatchObject({ ok: true });
+    expect(await launch([])).toMatchObject({
+      ok: false,
+      refusal: {
+        code: "selector_none",
+        message: "story:S-1 is held on host local today: waiting on review",
+      },
+    });
+    expect(await operation()).toBeNull();
+  });
+
+  test("a Story in no seated project is refused selector_none naming the live plan", async () => {
+    await seed();
+    expect(await launch([], { story: "S-9" })).toEqual({
+      ok: false,
+      refusal: {
+        code: "selector_none",
+        message: "story:S-9 is in no live plan for host local",
+        nextSteps: ["pod plan"],
+      },
+    });
+  });
+
+  test("a failed tracker read for the Story's project refuses tracker_partial, and nothing is stored", async () => {
+    await seed();
+    const tracker = launchTracker();
+    tracker.failList = ["id-widgets"];
+    expect(await launch([], {}, tracker)).toMatchObject({
+      ok: false,
+      refusal: {
+        code: "tracker_partial",
+        message: "Project widgets read failed: list_incomplete.",
+      },
+    });
+    expect(await operation()).toBeNull();
   });
 
   test("plan, lead, and gate refusals make no Orca call, not even a version read", async () => {
@@ -805,7 +903,7 @@ describeDb("pod run launch", () => {
     const run = (story: string) =>
       runLaunch(
         conn.db,
-        { orca: silent, tracker: fakeTracker(), log },
+        { orca: silent, tracker: launchTracker(), docs: null, log },
         input({ story }),
       );
     expect(await run("S-404")).toMatchObject({

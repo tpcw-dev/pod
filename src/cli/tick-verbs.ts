@@ -112,13 +112,14 @@ export async function tick(input: TickInput): Promise<TickOutput> {
   const triggers = (input.trigger ?? []).map(parseTrigger);
   const leaseSeconds = launchLease();
   return withOrca<TickOutput & { ok: true }>(
-    async ({ db, orca, tracker, log, host: profile, kinds }) => {
+    async ({ db, orca, tracker, docs, log, host: profile, kinds }) => {
       const host = input.host ?? profile.hostId;
       const now = new Date();
       const slot = input.slot === undefined ? {} : { slot: input.slot };
       const steps = operateSteps({
         orca,
         tracker,
+        docs,
         log,
         codeHost: codeHostFor(),
         git: realGit,

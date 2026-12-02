@@ -1,5 +1,5 @@
 import { refuse, type Refused } from "../domain/outcome.ts";
-import type { PlanInputs, PublishedPayload } from "../domain/plan.ts";
+import type { Held, PlanInputs, PublishedPayload } from "../domain/plan.ts";
 import type { Db, Repo } from "../ports/db.ts";
 import type { DocsPort } from "../ports/docs.ts";
 import type { TrackerPort } from "../ports/tracker.ts";
@@ -22,7 +22,7 @@ import {
   type ResetInForce,
   type StretchInForce,
 } from "./overrides.ts";
-import { rankPlan, type Ranking } from "./rank.ts";
+import { isUsageHeld, rankPlan, type Ranking } from "./rank.ts";
 import { observationIds, usageGates, type UsageGate } from "./usage.ts";
 import { appendKeyed, opKeyBase, replayOf, type WriteInput } from "./write.ts";
 
@@ -141,7 +141,43 @@ export async function readPlan(
   };
 }
 
-function trackerPartial(
+function holdReason(
+  view: Pick<PlanView, "overrides">,
+  key: string,
+): string | undefined {
+  return view.overrides.holds.find((hold) => hold.key === key)?.reason;
+}
+
+/** Held entries whose only cause is a usage gate: no `pod plan` hold is in force for the key. */
+export function usageOnlyHeld(
+  view: Pick<PlanView, "held" | "overrides">,
+): Held[] {
+  return view.held.filter(
+    (entry) =>
+      isUsageHeld(entry.reason) && holdReason(view, entry.key) === undefined,
+  );
+}
+
+/** The keys a launch walk attempts: the ranked keys in plan order, then the usage-only held keys in held order. */
+export function launchKeys(
+  view: Pick<PlanView, "ranked" | "held" | "overrides">,
+): string[] {
+  return [
+    ...view.ranked.map((entry) => entry.key),
+    ...usageOnlyHeld(view).map((entry) => entry.key),
+  ];
+}
+
+/** A usage reason is checked before a `pod plan` hold, so a usage-held key's refusal names the person's hold when one is in force. */
+export function heldCause(
+  view: Pick<PlanView, "overrides">,
+  entry: Held,
+): string {
+  if (!isUsageHeld(entry.reason)) return entry.reason;
+  return holdReason(view, entry.key) ?? entry.reason;
+}
+
+export function trackerPartial(
   host: string,
   partial: readonly PartialRead[],
 ): Refused {

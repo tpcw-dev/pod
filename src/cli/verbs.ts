@@ -440,7 +440,7 @@ export const verbs: readonly VerbRow<unknown, unknown>[] = [
     sideEffect: "orca",
     cancelBy: ["operator"],
     evidenceRequired: [
-      "a Story in the host's published plan for today, a crew Seat for the lead role of the first step, no attention pause, usage headroom for the lead Seat's runtime, and a free slot after other projects' unused reserved slots",
+      "a Story the host's live plan ranks, a crew Seat for the lead role of the first step, no attention pause, usage headroom for the lead Seat's runtime, and a free slot after other projects' unused reserved slots",
     ],
     meta: runLaunchMeta,
   }),

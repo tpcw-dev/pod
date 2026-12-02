@@ -7,7 +7,6 @@ import { receiptLog } from "../../src/core/ledger/receipts.ts";
 import { runLaunch } from "../../src/core/run/launch.ts";
 import { usageSection } from "../../src/core/state/sections.ts";
 import { noCalls } from "../orca/temp-fixtures.ts";
-import { fakeTracker } from "./fake-tracker.ts";
 import {
   clearDb,
   dbUrl,
@@ -17,7 +16,7 @@ import {
   openDb,
   resetDb,
 } from "./helpers.ts";
-import { morning, seedLaunch } from "./launch-fixture.ts";
+import { launchTracker, morning, seedLaunch } from "./launch-fixture.ts";
 import { crewValue } from "./seed.ts";
 
 const provider = "runtime-a";
@@ -126,7 +125,8 @@ describeDb("usage observation windows", () => {
       conn.db,
       {
         orca: noCalls(),
-        tracker: fakeTracker(),
+        tracker: launchTracker(),
+        docs: null,
         log: receiptLog(conn.db, "local"),
       },
       {
