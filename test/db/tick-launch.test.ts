@@ -416,6 +416,69 @@ describeDb("the tick's launch step", () => {
     expect(await runs()).toBe(1);
   });
 
+  test("a resume refused before the live plan read fails is still listed, so the next tick holds it", async () => {
+    await seed({ publish: false });
+    const opKey = launchOpKey("local", "42", "S-1");
+    await conn.db.insertOperation({
+      op_key: opKey,
+      intent: "tick",
+      owner_generation: 0,
+      at: morning,
+      result_ref: {
+        request: {
+          launch: true,
+          host: "local",
+          project: "widgets",
+          story: "S-1",
+          subject: "42",
+        },
+      },
+    });
+    const { orca } = replay(conn, [...createWorktree, noSender("run-create")]);
+    let hostGone = false;
+    const failing: OrcaPort = {
+      ...orca,
+      runCreate: async (...args) => {
+        const created = await orca.runCreate(...args);
+        hostGone = true;
+        return created;
+      },
+    };
+    const db = new Proxy(conn.db, {
+      get(target, name, receiver) {
+        if (name === "getActivation")
+          return (key: { kind: string }) =>
+            hostGone && key.kind === "host"
+              ? Promise.resolve(null)
+              : target.getActivation(key as never);
+        return Reflect.get(target, name, receiver) as unknown;
+      },
+    });
+    const first = ran(
+      await runTick(
+        db,
+        {
+          host: "local",
+          writer: "local",
+          actor: "seat:tick",
+          now: morning,
+          triggers: [{ source: "operator", trigger_id: "host-gone" }],
+        },
+        steps(failing),
+      ),
+    );
+    expect(first.steps.find((each) => each.step === "launch")).toMatchObject({
+      result: "failed",
+    });
+    expect(first.refuse).toMatchObject([{ story: "S-1", code: "failed" }]);
+    const next = await tick(minutes(morning, 30));
+    expect(next.launch).toEqual([]);
+    expect(next.refuse).toEqual([]);
+    expect(await operationsOn("S-1")).toEqual([
+      { op_key: opKey, status: "refused" },
+    ]);
+  });
+
   test("a usage-held Story recovered inside hold_minutes is still skipped until hold_minutes pass", async () => {
     await seed({ publish: false });
     await observeClaude("80", "avoid", morning);

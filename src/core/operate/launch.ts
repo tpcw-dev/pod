@@ -145,6 +145,8 @@ export async function launchStep(
     return {
       result: "failed",
       detail: { code: live.refusal.code, message: live.refusal.message },
+      launch,
+      refuse,
     };
   const subject = `day:${plan.day}`;
   const held = await heldByRefusal(db, ctx.host, ctx.now);
