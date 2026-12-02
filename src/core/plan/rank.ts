@@ -33,6 +33,15 @@ export interface Ranking {
 const heldLabels = ["blocked", "needs-jerry"];
 const launchablePoints = [1, 2, 3];
 const places: readonly Place[] = ["current", "milestone", "unlisted"];
+const usagePrefix = "usage: ";
+
+export function usageHeldReason(provider: string): string {
+  return `${usagePrefix}${provider}`;
+}
+
+export function isUsageHeld(reason: string): boolean {
+  return reason.startsWith(usagePrefix);
+}
 
 function placeOf(story: PlanStory): Place | "parked" {
   const milestone = story.milestone?.trim() ?? "";
@@ -75,7 +84,7 @@ function heldReason(story: PlanStory, gates: Gates): string | null {
   });
   if (!selected.ok) return `process ${selected.code}`;
   const held = storyGates(story, gates).find((gate) => gate.state === "held");
-  if (held !== undefined) return `usage: ${held.provider}`;
+  if (held !== undefined) return usageHeldReason(held.provider);
   return gates.holds.get(story.ref.external_id) ?? null;
 }
 

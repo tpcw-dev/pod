@@ -22,9 +22,16 @@ import {
 import type { ReceiptLog } from "../ledger/receipts.ts";
 import { hostCapacity } from "../plan/capacity.ts";
 import { planHost, seatedProjects, type PlanHost } from "../plan/host.ts";
-import { newestPublished, resetsInForce } from "../plan/overrides.ts";
+import { resetsInForce } from "../plan/overrides.ts";
+import {
+  heldCause,
+  readPlan,
+  trackerPartial,
+  usageOnlyHeld,
+} from "../plan/plan.ts";
 import { usageGates } from "../plan/usage.ts";
 import type { Db, Repo } from "../ports/db.ts";
+import type { DocsPort } from "../ports/docs.ts";
 import type { OrcaPort, Receipt, WorktreeResult } from "../ports/orca.ts";
 import type { TrackerPort } from "../ports/tracker.ts";
 import { attentionPaused } from "./attention-pause.ts";
@@ -34,8 +41,11 @@ import { readSteps } from "./steps.ts";
 export interface LaunchPorts {
   orca: OrcaPort;
   tracker: TrackerPort | null;
+  docs: DocsPort | null;
   log: ReceiptLog;
 }
+
+export const manualSubject = "manual";
 
 export interface LaunchInput {
   story: string;
@@ -144,12 +154,37 @@ function ofRefusal(refusal: Refusal): { ok: false; refusal: Refusal } {
   return { ok: false, refusal };
 }
 
-function planProject(plan: PlanHost, story: string): string | null {
-  const published = newestPublished(plan.events, plan.day);
-  const entry = [...(published?.ranked ?? []), ...(published?.held ?? [])].find(
-    (row) => row.key === story,
+async function livePlanProject(
+  db: Db,
+  ports: LaunchPorts,
+  input: LaunchInput,
+): Promise<{ ok: true; project: string } | { ok: false; refusal: Refusal }> {
+  const live = await readPlan(db, {
+    host: input.host,
+    now: input.now(),
+    sources: { tracker: ports.tracker, docs: ports.docs },
+  });
+  if (!live.ok) return live;
+  const ranked = live.ranked.find((entry) => entry.key === input.story);
+  if (ranked !== undefined) return { ok: true, project: ranked.project };
+  const usageOnly = usageOnlyHeld(live).find(
+    (entry) => entry.key === input.story,
   );
-  return entry?.project ?? null;
+  if (usageOnly?.project !== undefined)
+    return { ok: true, project: usageOnly.project };
+  const held = live.held.find((entry) => entry.key === input.story);
+  if (held !== undefined)
+    return refuse(
+      "selector_none",
+      `story:${input.story} is held on host ${input.host} today: ${heldCause(live, held)}`,
+      ["pod plan"],
+    );
+  if (live.partial.length > 0) return trackerPartial(input.host, live.partial);
+  return refuse(
+    "selector_none",
+    `story:${input.story} is in no live plan for host ${input.host}`,
+    ["pod plan"],
+  );
 }
 
 function leadSeat(
@@ -170,16 +205,16 @@ async function readLead(
   db: Db,
   ports: LaunchPorts,
   input: LaunchInput,
+  request: LaunchRequest | null,
 ): Promise<{ ok: true; lead: Lead } | { ok: false; refusal: Refusal }> {
   const plan = await planHost(db, input.host, input.now());
   if (!plan.ok) return plan;
-  const project = planProject(plan, input.story);
-  if (project === null)
-    return refuse(
-      "selector_none",
-      `story:${input.story} is in no published plan for host ${input.host} today`,
-      ["pod plan"],
-    );
+  const found =
+    request === null
+      ? await livePlanProject(db, ports, input)
+      : { ok: true as const, project: request.project };
+  if (!found.ok) return found;
+  const { project } = found;
   const seated = (await seatedProjects(db, plan)).find(
     (row) => row.name === project,
   );
@@ -494,7 +529,12 @@ export async function runLaunch(
       prior.recorded.nextSteps ?? [],
     );
 
-  const read = await readLead(db, ports, input);
+  const read = await readLead(
+    db,
+    ports,
+    input,
+    prior?.recorded.request ?? null,
+  );
   if (!read.ok) return read;
   const { lead } = read;
   let recorded: Recorded;

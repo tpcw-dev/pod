@@ -1,7 +1,14 @@
 import type { Connection } from "../../src/adapters/postgres/connection.ts";
 import type { Json } from "../../src/core/domain/json.ts";
 import { hostDay } from "../../src/core/plan/clock.ts";
+import type { StoryRef } from "../../src/core/ports/tracker.ts";
 import { ok, type TempEntry } from "../orca/temp-fixtures.ts";
+import {
+  fakeTracker,
+  listedStory,
+  trackerStory,
+  type FakeTracker,
+} from "./fake-tracker.ts";
 import { envelope, storeRevision } from "./fixtures.ts";
 import { started } from "./run-fixture.ts";
 import { activeRevision, crewValue, hostValue, processValue } from "./seed.ts";
@@ -71,6 +78,23 @@ export const startLead: TempEntry = ok("worker-start", started("ctx_1"), [
 
 export const fullLaunch = [...createWorktree, ...createRunEntries, startLead];
 
+/** A tracker whose widgets Todo listing holds these keys, and that reads any Story. */
+export function launchTracker(keys: readonly string[] = ["S-1"]): FakeTracker {
+  const tracker = fakeTracker();
+  tracker.listings[projectValue.tracker.project_id] = keys.map((key) =>
+    listedStory({
+      ref: { provider: "linear", external_id: key },
+      title: `Story ${key}`,
+    }),
+  );
+  const read = tracker.readStory.bind(tracker);
+  tracker.readStory = (ref: StoryRef) => {
+    tracker.story = trackerStory({ ref });
+    return read(ref);
+  };
+  return tracker;
+}
+
 export interface Seed {
   slots?: number;
   reserved?: Record<string, number>;
@@ -79,6 +103,7 @@ export interface Seed {
   process?: Json;
   actor?: string;
   now?: Date;
+  publish?: boolean;
 }
 
 export async function seedLaunch(
@@ -119,7 +144,8 @@ export async function seedLaunch(
     activated_at: morning,
   });
   if (!activated.ok) throw new Error("host not activated");
-  await publishPlan(conn, over.now ?? morning, over.actor ?? "person:human");
+  if (over.publish !== false)
+    await publishPlan(conn, over.now ?? morning, over.actor ?? "person:human");
 }
 
 export async function publishPlan(

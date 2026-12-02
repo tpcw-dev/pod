@@ -1,6 +1,6 @@
 {
   "name": "pod",
-  "version": "0.11.37",
+  "version": "0.11.38",
   "type": "module",
   "bin": {
     "pod": "./dist/index.js"

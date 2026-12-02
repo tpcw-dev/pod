@@ -50,6 +50,7 @@ function ports(
     ports: {
       orca,
       tracker,
+      docs: null,
       log,
       codeHost: makeFixtureCodeHost(),
       git: fakeGit(),

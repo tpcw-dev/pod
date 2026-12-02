@@ -70,6 +70,7 @@ describeDb("standup-day", () => {
   async function tick(at: Date, orca: OrcaPort) {
     trigger += 1;
     const tracker = fakeTracker();
+    tracker.listings["id-widgets"] = [listedStory()];
     const idle = () => Promise.resolve({ result: "ok" as const, detail: null });
     const steps = operateSteps({
       orca,
@@ -80,6 +81,7 @@ describeDb("standup-day", () => {
           return tracker.readStory(ref);
         },
       },
+      docs: null,
       log: receiptLog(conn.db, "local"),
       codeHost: makeFixtureCodeHost(),
       git: fakeGit(),

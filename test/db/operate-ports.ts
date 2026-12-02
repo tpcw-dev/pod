@@ -11,6 +11,7 @@ export function idleSteps(db: Db): readonly TickStep[] {
   return operateSteps({
     orca: noCalls(),
     tracker: null,
+    docs: null,
     log: receiptLog(db, "local"),
     codeHost: makeFixtureCodeHost(),
     git: fakeGit(),

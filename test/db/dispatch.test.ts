@@ -21,9 +21,14 @@ import {
   type TempEntry,
 } from "../orca/temp-fixtures.ts";
 import { launchedRun } from "./close-ports.ts";
-import { fakeTracker } from "./fake-tracker.ts";
 import { clearDb, describeDb, openDb, resetDb, runCli } from "./helpers.ts";
-import { fullLaunch, morning, seedLaunch, worktree } from "./launch-fixture.ts";
+import {
+  fullLaunch,
+  launchTracker,
+  morning,
+  seedLaunch,
+  worktree,
+} from "./launch-fixture.ts";
 import { residentSeat } from "./resident-fixture.ts";
 import { seedConfig, seedHost } from "./seed.ts";
 
@@ -668,7 +673,8 @@ describeDb("pod dispatch of a launched Run", () => {
       conn.db,
       {
         orca: makeReplayOrca({ dir: fixtures(fullLaunch), sink: log.sink }),
-        tracker: fakeTracker(),
+        tracker: launchTracker(),
+        docs: null,
         log,
       },
       {

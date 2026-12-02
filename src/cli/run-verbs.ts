@@ -41,7 +41,7 @@ import { closeRun } from "../core/run/close.ts";
 import { openDatabase } from "./database.ts";
 import { actorOf, writerOf } from "./identity.ts";
 import { runCreate } from "../core/run/create.ts";
-import { LaunchResult, runLaunch } from "../core/run/launch.ts";
+import { LaunchResult, manualSubject, runLaunch } from "../core/run/launch.ts";
 import { docsFor } from "./docs.ts";
 import {
   exitFor,
@@ -244,17 +244,17 @@ export async function runLaunchVerb(
     .map(quote)
     .join(" ");
   const { result, orca } = await withOrca(
-    ({ db, orca: port, tracker, log, host, kinds }) =>
+    ({ db, orca: port, tracker, docs, log, host, kinds }) =>
       runLaunch(
         db,
-        { orca: port, tracker, log },
+        { orca: port, tracker, docs, log },
         {
           story: story.slice("story:".length),
           host: host.hostId,
           provider: kinds.trackerKind,
           seats:
             role === undefined || model === undefined ? {} : { [role]: model },
-          subject: "manual",
+          subject: manualSubject,
           coordinator,
           command,
           now: () => new Date(),

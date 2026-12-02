@@ -1,11 +1,19 @@
 import { z } from "zod";
 import { activeSchedule } from "../config/schedule.ts";
+import { openLaunches, onHost } from "../dispatch/quota.ts";
+import { LaunchRequest } from "../dispatch/run-worktree.ts";
 import type { Json } from "../domain/json.ts";
+import type { Outcome } from "../domain/outcome.ts";
 import { planHost } from "../plan/host.ts";
-import { inForce, newestPublished } from "../plan/overrides.ts";
+import { launchKeys, readPlan } from "../plan/plan.ts";
 import type { Repo } from "../ports/db.ts";
 import { recordAttentionDrains } from "../run/attention-pause.ts";
-import { launchAttempt, runLaunch } from "../run/launch.ts";
+import {
+  launchAttempt,
+  manualSubject,
+  runLaunch,
+  type LaunchResult,
+} from "../run/launch.ts";
 import type { OperatePorts } from "./ports.ts";
 import type { StepContext, StepResult } from "./tick.ts";
 import { tickEvents } from "./triggers.ts";
@@ -18,6 +26,24 @@ const stopCodes = new Set([
 ]);
 
 const Refused = z.looseObject({ story: z.string(), code: z.string() });
+
+const Pending = z.looseObject({ request: LaunchRequest });
+
+/** The tick launches this host left pending, each with the subject it was claimed under. */
+async function pendingTickLaunches(
+  repo: Repo,
+  host: string,
+): Promise<LaunchRequest[]> {
+  return onHost(await openLaunches(repo), host)
+    .filter((row) => row.intent === "tick" && row.status === "pending")
+    .sort((a, b) => a.op_key.localeCompare(b.op_key))
+    .flatMap((row) => {
+      const request = Pending.safeParse(row.result_ref).data?.request;
+      return request === undefined || request.subject === manualSubject
+        ? []
+        : [request];
+    });
+}
 
 async function heldByRefusal(
   repo: Repo,
@@ -56,32 +82,19 @@ export async function launchStep(
     actor: ctx.actor,
     now: ctx.now,
   });
-  const published = newestPublished(plan.events, plan.day);
   const launch: Json[] = [];
   const refuse: Json[] = [];
-  if (published === null)
-    return { result: "ok", detail: { drains }, launch, refuse };
-  const holds = new Set(
-    inForce(plan.events, ctx.now).holds.map((hold) => hold.key),
-  );
-  const held = await heldByRefusal(db, ctx.host, ctx.now);
-  for (const entry of published.ranked) {
-    if (holds.has(entry.key) || held.has(entry.key)) continue;
-    const subject = String(published.event_id);
-    const { operation: prior } = await launchAttempt(
+  const attempt = (story: string, subject: string) =>
+    runLaunch(
       db,
-      ctx.host,
-      subject,
-      entry.key,
-    );
-    if (prior !== null && prior.status !== "pending") continue;
-    const story = await db.getStory(ports.provider, entry.key);
-    if (prior === null && story?.run_id != null) continue;
-    const outcome = await runLaunch(
-      db,
-      { orca: ports.orca, tracker: ports.tracker, log: ports.log },
       {
-        story: entry.key,
+        orca: ports.orca,
+        tracker: ports.tracker,
+        docs: ports.docs,
+        log: ports.log,
+      },
+      {
+        story,
         host: ctx.host,
         provider: ports.provider,
         seats: {},
@@ -91,27 +104,64 @@ export async function launchStep(
         now: () => ctx.now,
       },
     );
+  const settle = (story: string, outcome: Outcome<LaunchResult>): boolean => {
     if (outcome.ok) {
       launch.push({
-        story: entry.key,
+        story,
         run_id: outcome.result.run_id,
         op_key: outcome.result.op_key,
         dispatch_id: outcome.result.dispatch.dispatch_id,
         replayed: outcome.result.replayed,
       });
-      continue;
+      return false;
     }
     refuse.push({
-      story: entry.key,
+      story,
       code: outcome.refusal.code,
       message: outcome.refusal.message,
     });
-    if (stopCodes.has(outcome.refusal.code)) break;
-  }
-  return {
+    return stopCodes.has(outcome.refusal.code);
+  };
+  const done = (): StepResult => ({
     result: "ok",
     detail: { drains, launched: launch.length, refused: refuse.length },
     launch,
     refuse,
-  };
+  });
+
+  const resumed = new Set<string>();
+  for (const request of await pendingTickLaunches(db, ctx.host)) {
+    resumed.add(request.story);
+    if (settle(request.story, await attempt(request.story, request.subject)))
+      return done();
+  }
+
+  const live = await readPlan(db, {
+    host: ctx.host,
+    now: ctx.now,
+    sources: { tracker: ports.tracker, docs: ports.docs },
+  });
+  if (!live.ok)
+    return {
+      result: "failed",
+      detail: { code: live.refusal.code, message: live.refusal.message },
+      launch,
+      refuse,
+    };
+  const subject = `day:${plan.day}`;
+  const held = await heldByRefusal(db, ctx.host, ctx.now);
+  for (const key of launchKeys(live)) {
+    if (resumed.has(key) || held.has(key)) continue;
+    const { operation: prior } = await launchAttempt(
+      db,
+      ctx.host,
+      subject,
+      key,
+    );
+    if (prior !== null && prior.status !== "pending") continue;
+    const story = await db.getStory(ports.provider, key);
+    if (prior === null && story?.run_id != null) continue;
+    if (settle(key, await attempt(key, subject))) break;
+  }
+  return done();
 }
