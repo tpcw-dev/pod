@@ -292,10 +292,8 @@ Each event type has one kind of producer, except `cancel` and `stop`, which `pod
 | `pod release` | `release` |
 | `pod takeover` | `takeover` |
 | `pod decide` when a Seat, the lead, or the claim authority escalates, and when a Decision enters `needs_human` | `escalate` |
-| `pod check` reading a tracker Canceled, and a cancel of a Decision | `cancel` |
-| `pod check` reconciling a `worker-stop` | `stop` |
-| `pod run close --abandon`: the run-wide abandon fence before its first settle, and one per Dispatch it settles (TPC-1687) | `stop` |
-| `pod run close --abandon`: the run-wide abandon record (TPC-1687) | `cancel` |
+| `pod check` reading a tracker Canceled, a cancel of a Decision, and the run-wide abandon record of `pod run close --abandon` (TPC-1687) | `cancel` |
+| `pod check` reconciling a `worker-stop`, and `pod run close --abandon` for its run-wide abandon fence before its first settle and for each Dispatch it settles (TPC-1687) | `stop` |
 | `pod drain` and `pod drain --end` | `drain` |
 | a Run or a Task entering `hold` | `hold` |
 | `pod check --resume`, an operator resume of a Run or a Task from `hold` | `resume` |
