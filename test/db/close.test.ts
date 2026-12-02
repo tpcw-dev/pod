@@ -35,6 +35,9 @@ import { renderState } from "../../src/core/state/render.ts";
 import { buildState } from "../../src/core/state/view.ts";
 import { usageFacts } from "../../src/core/usage/facts.ts";
 import { launchedWorktrees } from "../../src/core/dispatch/run-worktree.ts";
+import { attend } from "../../src/core/operate/attention.ts";
+import { WorkerListResult } from "../../src/core/ports/orca.ts";
+import { seedHost } from "./seed.ts";
 import { lost, noCalls, ok, type TempEntry } from "../orca/temp-fixtures.ts";
 import { cliReplay, generation } from "./decision-fixture.ts";
 import { describeDb, openDb, resetDb } from "./helpers.ts";
@@ -1069,6 +1072,18 @@ describeDb("pod run close", () => {
       ["--dispatch", "ctx_1"],
     );
     let touched: string[];
+    const command = `pod run close story:S-1 --generation 1 --abandon '${reason}'`;
+    const fence = {
+      task_id: null,
+      dispatch_id: null,
+      payload: {
+        reason: "run_abandoned",
+        text: reason,
+        actor: "person:operator-1",
+      },
+    };
+    const waitMessage =
+      "the stop of Dispatch ctx_1 has no known outcome; a re-run of the close reads the worker list and settles an ended worker through settleStopped, with no second worker-stop, and stops a live worker again";
 
     function silentGit(): GitPort {
       const refuse = (name: string) => () => {
@@ -1180,6 +1195,7 @@ describeDb("pod run close", () => {
         },
       ]);
       expect(await events(conn, "stop")).toEqual([
+        fence,
         expect.objectContaining({
           dispatch_id: "ctx_1",
           payload: expect.objectContaining({ reason: "run_abandoned" }),
@@ -1210,6 +1226,7 @@ describeDb("pod run close", () => {
       );
       expect(outcome).toMatchObject({ ok: true, result: { state: "done" } });
       expect(await events(conn, "stop")).toEqual([
+        fence,
         expect.objectContaining({
           dispatch_id: "ctx_1",
           payload: { reason: "run_abandoned", worker_state: "succeeded" },
@@ -1234,6 +1251,7 @@ describeDb("pod run close", () => {
       const outcome = await close([listed([])], abandoning(fakeTracker()));
       expect(outcome).toMatchObject({ ok: true, result: { state: "done" } });
       expect(await events(conn, "stop")).toEqual([
+        fence,
         expect.objectContaining({
           dispatch_id: "ctx_1",
           payload: { reason: "run_abandoned", worker_state: "absent" },
@@ -1252,13 +1270,16 @@ describeDb("pod run close", () => {
       );
       expect(refused).toMatchObject({
         ok: false,
-        refusal: { code: "owed_work" },
+        refusal: {
+          code: "owed_work",
+          message: waitMessage,
+          nextSteps: [command],
+        },
       });
       if (!refused.ok)
-        expect(refused.refusal.nextSteps).toEqual([
-          `pod run close story:S-1 --generation 1 --abandon '${reason}'`,
-        ]);
+        expect(JSON.stringify(refused.refusal)).not.toContain("pod check");
       expect(await events(conn, "cancel")).toEqual([]);
+      expect(await events(conn, "stop")).toEqual([fence]);
       expect(await taskState(conn, "task_b")).toBe("dispatched");
       expect(await taskState(conn, "task_r")).toBe("pending");
       expect(await conn.db.getDispatch("ctx_1")).toMatchObject({
@@ -1269,6 +1290,10 @@ describeDb("pod run close", () => {
         abandoning(fakeTracker()),
       );
       expect(closed).toMatchObject({ ok: true, result: { abandoned: reason } });
+      expect((await events(conn, "stop")).at(-1)).toMatchObject({
+        dispatch_id: "ctx_1",
+        payload: { reason: "run_abandoned", worker_state: "stopped" },
+      });
       expect(await events(conn, "cancel")).toMatchObject([
         {
           payload: {
@@ -1295,9 +1320,9 @@ describeDb("pod run close", () => {
       );
       expect(refused).toMatchObject({
         ok: false,
-        refusal: { code: "owed_work" },
+        refusal: { code: "owed_work", message: waitMessage },
       });
-      expect(await events(conn, "stop")).toEqual([]);
+      expect(await events(conn, "stop")).toEqual([fence]);
       expect(await conn.db.getDispatch("ctx_2")).toMatchObject({
         settlement: "open",
       });
@@ -1371,25 +1396,285 @@ describeDb("pod run close", () => {
       expect(await ledger()).toEqual(before);
     });
 
-    test("a Dispatch that started on another host refuses wrong_host, and nothing is written", async () => {
-      await seatDispatch("ctx_1", "id:repo-1::/w/one", "other");
-      const before = await ledger();
-      const outcome = await closeRun(
+    describe("a Dispatch that started on another host", () => {
+      const onOther = `on host other: ${command}`;
+      const listedR = (workerState: string) =>
+        listed([{ dispatchId: "ctx_1", taskId: "task_r", workerState }]);
+
+      async function foreignRun() {
+        await seatDispatch("ctx_1", "id:repo-1::/w/one", "other");
+        await conn.db.setTaskState("task_r", "dispatched");
+      }
+
+      test("the close on the Run's host refuses wrong_host naming the close on that host, and nothing is written", async () => {
+        await foreignRun();
+        const before = await ledger();
+        const outcome = await closeRun(
+          conn.db,
+          offline,
+          replay(conn, []).log,
+          input(abandoning(fakeTracker())),
+        );
+        expect(outcome).toMatchObject({
+          ok: false,
+          refusal: {
+            code: "wrong_host",
+            nextSteps: [
+              "Dispatch ctx_1 started on host other",
+              onOther,
+              command,
+            ],
+          },
+        });
+        expect(JSON.stringify(outcome)).not.toContain("pod check");
+        expect(await ledger()).toEqual(before);
+      });
+
+      test("the close on that host stops it, leaves its Task, and the Run's host then closes", async () => {
+        await foreignRun();
+        const tracker = fakeTracker();
+        const settled = await close(
+          [listedR("running"), stopped],
+          abandoning(tracker, { host: "other" }),
+        );
+        expect(settled).toMatchObject({
+          ok: false,
+          refusal: {
+            code: "wrong_host",
+            message:
+              "Run run_1 belongs to host local; settled 1 Dispatch(es) started on other",
+            nextSteps: [`on host local: ${command}`],
+          },
+        });
+        expect(await conn.db.getDispatch("ctx_1")).toMatchObject({
+          settlement: "stopped",
+        });
+        expect(await events(conn, "stop")).toEqual([
+          fence,
+          expect.objectContaining({
+            dispatch_id: "ctx_1",
+            payload: expect.objectContaining({ reason: "run_abandoned" }),
+          }),
+        ]);
+        expect(await taskState(conn, "task_r")).toBe("dispatched");
+        expect(await events(conn, "cancel")).toEqual([]);
+        expect(await operations()).toEqual([]);
+        expect(tracker.calls).toEqual([]);
+        expect(touched).toEqual([]);
+        expect(
+          await retry(conn.db, noCalls(), replay(conn, []).log, {
+            dispatch: "ctx_1",
+            generation: 1,
+            opKey: null,
+            host: "other",
+            capacity: 2,
+            gitStatus: "## main",
+            command: (opKey) => `pod retry --op-key ${opKey}`,
+            now: () => new Date(),
+          }),
+        ).toMatchObject({ ok: false, refusal: { code: "task_not_ready" } });
+        const closed = await close([], abandoning(fakeTracker()));
+        expect(closed).toMatchObject({
+          ok: true,
+          result: { state: "done", abandoned: reason },
+        });
+        expect(await events(conn, "cancel")).toMatchObject([
+          {
+            payload: {
+              tasks: expect.arrayContaining([
+                { task_id: "task_r", from: "dispatched" },
+              ]),
+              dispatches: ["ctx_1"],
+            },
+          },
+        ]);
+      });
+
+      test("an ended worker on that host settles with no worker-stop", async () => {
+        await foreignRun();
+        await close(
+          [listedR("succeeded")],
+          abandoning(fakeTracker(), { host: "other" }),
+        );
+        expect((await events(conn, "stop")).at(-1)).toMatchObject({
+          dispatch_id: "ctx_1",
+          payload: { reason: "run_abandoned", worker_state: "succeeded" },
+        });
+      });
+
+      test("a stop that must wait on that host names only the close on that host", async () => {
+        await foreignRun();
+        const refused = await close(
+          [listedR("running"), lost("worker-stop", ["--dispatch", "ctx_1"])],
+          abandoning(fakeTracker(), { host: "other" }),
+        );
+        expect(refused).toMatchObject({
+          ok: false,
+          refusal: {
+            code: "owed_work",
+            message: waitMessage,
+            nextSteps: [onOther],
+          },
+        });
+        expect(JSON.stringify(refused)).not.toContain("pod check");
+        expect(await conn.db.getDispatch("ctx_1")).toMatchObject({
+          settlement: "open",
+        });
+        expect(await taskState(conn, "task_r")).toBe("dispatched");
+        expect(await events(conn, "stop")).toEqual([fence]);
+      });
+    });
+
+    test("a launch reservation made during the settle refuses owed_work before the cancel event, and a re-run records once it resolves", async () => {
+      await dispatched(conn, "ctx_1");
+      const { orca, log } = replay(conn, [
+        listed([{ dispatchId: "ctx_1", workerState: "running" }]),
+        stopped,
+      ]);
+      const racing: OrcaPort = {
+        ...orca,
+        async workerStop(args) {
+          await conn.db.insertOperation({
+            op_key: "op_race",
+            intent: "dispatch",
+            owner_generation: 1,
+            at: new Date(),
+          });
+          await conn.sql`update ledger.operation set result_ref = ${JSON.stringify({ request: { task_id: "task_r", host: "local" } })}::jsonb where op_key = 'op_race'`;
+          return orca.workerStop(args);
+        },
+      };
+      const refused = await closeRun(
+        conn.db,
+        racing,
+        log,
+        input(abandoning(fakeTracker())),
+      );
+      orca.assertDone();
+      expect(refused).toMatchObject({
+        ok: false,
+        refusal: { code: "owed_work" },
+      });
+      if (!refused.ok)
+        expect(refused.refusal.nextSteps).toContain(
+          "launch op_race is pending: pod check",
+        );
+      expect(await events(conn, "cancel")).toEqual([]);
+      expect(await taskState(conn, "task_r")).toBe("pending");
+      expect(await conn.db.getDispatch("ctx_1")).toMatchObject({
+        settlement: "stopped",
+      });
+      await conn.db.moveOperation("op_race", "done", null, new Date());
+      const closed = await close([], abandoning(fakeTracker()));
+      expect(closed).toMatchObject({ ok: true, result: { abandoned: reason } });
+      expect(await events(conn, "cancel")).toMatchObject([
+        { payload: { dispatches: ["ctx_1"] } },
+      ]);
+    });
+
+    test("a tick during a waiting stop retries nothing, and a re-run with no flag closes as abandoned", async () => {
+      await seedHost(conn.db);
+      await dispatched(conn, "ctx_1");
+      await conn.sql`update ledger.dispatch set created_at = ${new Date(Date.now() - 300_000).toISOString()} where dispatch_id = 'ctx_1'`;
+      const refused = await close(
+        [
+          listed([{ dispatchId: "ctx_1", workerState: "running" }]),
+          lost("worker-stop", ["--dispatch", "ctx_1"]),
+        ],
+        abandoning(fakeTracker()),
+      );
+      expect(refused).toMatchObject({
+        ok: false,
+        refusal: { code: "owed_work" },
+      });
+      const rows = WorkerListResult.parse(
+        workers([{ dispatchId: "ctx_1", workerState: "stopped" }]),
+      ).workers;
+      const retried: string[] = [];
+      const result = await attend(
+        conn.db,
+        {
+          capacity: 2,
+          workers: () => Promise.resolve(rows),
+          retry(row, opKey) {
+            retried.push(row.dispatch_id);
+            return retry(conn.db, noCalls(), replay(conn, []).log, {
+              dispatch: row.dispatch_id,
+              generation: 1,
+              opKey,
+              host: "local",
+              capacity: 2,
+              gitStatus: "## main",
+              command: (key) => `pod retry --op-key ${key}`,
+              now: () => new Date(),
+            });
+          },
+        },
+        { host: "local", writer: "local", now: new Date() },
+      );
+      expect(await conn.db.getDispatch("ctx_1")).toMatchObject({
+        settlement: "stopped",
+      });
+      expect(await taskState(conn, "task_b")).toBe("blocked");
+      expect(result.detail).toMatchObject({ retried: [] });
+      expect(
+        await conn.sql`select count(*)::int as n from ledger.dispatch where retry_of = 'ctx_1'`,
+      ).toEqual([{ n: 0 }]);
+      expect(
+        await dispatch(
+          conn.db,
+          noCalls(),
+          replay(conn, []).log,
+          dispatchInput({ task: "task_r", seat: "rev-1" }),
+        ),
+      ).toMatchObject({ ok: false, refusal: { code: "task_not_ready" } });
+      const tracker = fakeTracker();
+      const closed = await close([], {
+        tracker,
+        git: silentGit(),
+        codeHost: silentCodeHost(),
+      });
+      expect(closed).toMatchObject({
+        ok: true,
+        result: { state: "done", abandoned: reason },
+      });
+      expect(
+        await conn.db.outboxByOpKey(closeStepKey("run_1", "status")),
+      ).toBeNull();
+      expect(touched).toEqual([]);
+      expect(await events(conn, "cancel")).toMatchObject([
+        {
+          payload: {
+            tasks: expect.arrayContaining([
+              { task_id: "task_b", from: "blocked" },
+            ]),
+            dispatches: ["ctx_1"],
+          },
+        },
+      ]);
+    });
+
+    test("the fence is written once, and an abandon with no open Dispatch writes none", async () => {
+      await dispatched(conn, "ctx_1");
+      for (let round = 0; round < 2; round++)
+        await close(
+          [
+            listed([{ dispatchId: "ctx_1", workerState: "running" }]),
+            lost("worker-stop", ["--dispatch", "ctx_1"]),
+          ],
+          abandoning(fakeTracker()),
+        );
+      expect(await events(conn, "stop")).toEqual([fence]);
+      await freshRun(conn);
+      const closed = await closeRun(
         conn.db,
         offline,
         replay(conn, []).log,
         input(abandoning(fakeTracker())),
       );
-      expect(outcome).toMatchObject({
-        ok: false,
-        refusal: { code: "wrong_host" },
-      });
-      if (!outcome.ok)
-        expect(outcome.refusal.nextSteps).toEqual([
-          "Dispatch ctx_1 started on host other",
-          `on host other: pod run close story:S-1 --generation 1 --abandon '${reason}'`,
-        ]);
-      expect(await ledger()).toEqual(before);
+      expect(closed).toMatchObject({ ok: true, result: { abandoned: reason } });
+      expect(await events(conn, "stop")).toEqual([]);
+      expect(await events(conn, "cancel")).toHaveLength(1);
     });
 
     test("an open PR does not refuse open_pr, and the PR is not read", async () => {

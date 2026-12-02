@@ -64,8 +64,10 @@ import { coordinatorStopped } from "./takeover.ts";
 import {
   abandonRecord,
   abandonRun,
+  fenceRecord,
   finishedTasks,
   heldDecisions,
+  settleForeign,
   settleOpen,
 } from "./abandon.ts";
 
@@ -915,38 +917,38 @@ export async function closeRun(
   if (input.generation !== run.owner_generation)
     return { ok: false, refusal: staleRefusal(run, input.generation) };
 
-  const prior = await abandonRecord(db, run.run_id);
+  const recorded = await abandonRecord(db, run.run_id);
+  const prior = recorded ?? (await fenceRecord(db, run.run_id));
   const abandon: Abandon | null =
     prior !== null
       ? { reason: prior.text, actor: prior.actor }
       : input.abandon === undefined
         ? null
         : { reason: input.abandon.reason, actor: input.actor };
-  if (abandon !== null && run.host !== input.host) return wrongHost(run, input);
-  if (prior === null && input.abandon !== undefined) {
-    const { policy, process } = await pinned(db, run);
-    const refused = await abandonRun(db, orca, log, run, {
-      story: input.story,
-      generation: input.generation,
-      host: input.host,
-      reason: input.abandon.reason,
-      person: input.abandon.person,
-      actor: input.actor,
-      policy,
-      process,
-      now: input.now,
-    });
-    if (refused !== null) return refused;
-  }
   if (abandon !== null) {
-    const settled = await settleOpen(db, orca, log, run, {
+    const { policy, process } = await pinned(db, run);
+    const phase = {
       story: input.story,
       generation: input.generation,
       host: input.host,
       reason: abandon.reason,
+      actor: abandon.actor,
       now: input.now,
-    });
-    if (!Array.isArray(settled)) return settled;
+      only: "all" as const,
+      person: input.abandon?.person ?? false,
+      policy,
+      process,
+    };
+    if (run.host !== input.host)
+      return settleForeign(db, orca, log, run, {
+        ...phase,
+        checked: prior !== null,
+      });
+    const refused =
+      recorded === null
+        ? await abandonRun(db, orca, log, run, phase)
+        : await settleOpen(db, orca, log, run, phase);
+    if (refused !== null && !Array.isArray(refused)) return refused;
   }
 
   const dispatches = await db.listDispatches(run.run_id);
