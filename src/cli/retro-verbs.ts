@@ -11,7 +11,8 @@ import { openDatabase } from "./database.ts";
 import { codeHostFor } from "./code-host.ts";
 import { PodError, exitFor, schemaError } from "./errors.ts";
 import { readHostProfile } from "./host-profile.ts";
-import { Generation, quote, withOrca } from "./run-verbs.ts";
+import { quote } from "../core/domain/shell.ts";
+import { Generation, withOrca } from "./run-verbs.ts";
 import { issuesOf, parseYaml, readText } from "./yaml-file.ts";
 
 const RunArg = z.string().regex(/^run:.+$/);

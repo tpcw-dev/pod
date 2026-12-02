@@ -193,7 +193,7 @@ create table ledger.story (
 )
 ```
 
-`ledger.run` maps one Story to one Orca Run. Its `state` is `active`, `hold`, `drained`, or `done`. Spec clarification: S18a. `pod run close` sets a Run `done` through its keyed `close` steps, and a Run in `done` with its `close` event is the archive. A Run in `hold` sends every open Task to `hold` and blocks new Dispatches until the operator reconciles and resumes it with `pod check --resume`. Its `coordinator` is the coordinator session, or the decider Dispatch id on an xl Run.
+`ledger.run` maps one Story to one Orca Run. Its `state` is `active`, `hold`, `drained`, or `done`. Spec clarification: S18a. `pod run close` sets a Run `done` through its keyed `close` steps, and a Run in `done` with its `close` event is the archive. TPC-1687: `pod run close --abandon REASON` closes an abandoned Run `done` the same way, after its run-wide `cancel` event with `reason: "run_abandoned"` records the REASON, the actor, the superseded Tasks, and the settled Dispatches. Its run-wide `stop` event, the abandon fence, comes before the first settle and blocks every later Dispatch of the Run. A Run in `hold` sends every open Task to `hold` and blocks new Dispatches until the operator reconciles and resumes it with `pod check --resume`. Its `coordinator` is the coordinator session, or the decider Dispatch id on an xl Run.
 
 ```sql
 create table ledger.run (
@@ -276,7 +276,7 @@ create table ledger.event (
 create index event_run_ts on ledger.event (run_id, ts)
 ```
 
-Each event type has one kind of producer. A verb that is not listed records no event of its own.
+Each event type has one kind of producer, except `cancel` and `stop`, which `pod run close --abandon` also writes (TPC-1687). A verb that is not listed records no event of its own.
 
 | Producer | Event type |
 | --- | --- |
@@ -292,8 +292,8 @@ Each event type has one kind of producer. A verb that is not listed records no e
 | `pod release` | `release` |
 | `pod takeover` | `takeover` |
 | `pod decide` when a Seat, the lead, or the claim authority escalates, and when a Decision enters `needs_human` | `escalate` |
-| `pod check` reading a tracker Canceled, and a cancel of a Decision | `cancel` |
-| `pod check` reconciling a `worker-stop` | `stop` |
+| `pod check` reading a tracker Canceled, a cancel of a Decision, and the run-wide abandon record of `pod run close --abandon` (TPC-1687) | `cancel` |
+| `pod check` reconciling a `worker-stop`, and `pod run close --abandon` for its run-wide abandon fence before its first settle and for each Dispatch it settles (TPC-1687) | `stop` |
 | `pod drain` and `pod drain --end` | `drain` |
 | a Run or a Task entering `hold` | `hold` |
 | `pod check --resume`, an operator resume of a Run or a Task from `hold` | `resume` |
@@ -602,7 +602,7 @@ v1 has the PRD's 16 command forms plus the setup verbs `db backup`, `db migrate`
 | `drain` | optional `--end` | ledger | drain event | operator |
 | `learning add` | `FILE`, `--area A` and `--kind K` (required), optional `--project P`, `--reporter lead\|retro\|healthcheck\|digest`, `--expected TEXT`, `--repeat-of ID` | ledger | `ledger.learning` when nothing matches, one `ledger.learning_occurrence`, learning event | nobody |
 | `learning import` | `FILE` | ledger | per new row: `ledger.learning`, its `ledger.learning_occurrence` rows, learning event | nobody |
-| `run close` | `story:<id>`, `--generation N`, optional `FILE`, optional `--keep-files-reviewed` | tracker | one `close` operation per step, one close event, a `learning` row per learning and per leftover with no `p0`, an `escalate` event per p0 leftover, the Story status and one closing comment through the outbox, `ledger.run.state` `done` | nobody |
+| `run close` | `story:<id>`, `--generation N`, optional `FILE`, optional `--keep-files-reviewed`, optional `--abandon REASON` (TPC-1687) | tracker | one `close` operation per step, one close event, a `learning` row per learning and per leftover with no `p0`, an `escalate` event per p0 leftover, the Story status and one closing comment through the outbox, `ledger.run.state` `done`; with `--abandon`, first one run-wide `stop` event (the abandon fence), a `stop` event per settled Dispatch, and one run-wide `cancel` event with `reason: "run_abandoned"` that supersedes every open Task, then no Story status and no worktree or branch removal, and an `Abandoned: <REASON>` comment line | nobody |
 | `retro` | `run:<id>`, `--seat S`, `--generation N`, optional `--op-key K` | orca | the retro `ledger.task`, `ledger.dispatch`, `ledger.evidence_manifest`, Orca `task-create` and `worker-start` | coordinator, operator, by `worker-stop` then `release` |
 | `retro record` | `FILE`, `--run <id>` | ledger | per finding: `ledger.learning` when nothing matches, one `ledger.learning_occurrence`, learning event; then one `retro` operation and `retro` event | nobody |
 | `learning query` | optional `--story`, `--adoption`, `--text`, `--area`, `--project` | none | nothing | not applicable |
@@ -690,7 +690,7 @@ The evidence each side-effect verb requires before it acts:
 | `digest post` | a FILE of proposals, each with a `theme`, `text`, and at least one learning id |
 | `digest decide` | a shown proposal number, a verdict, and a `--reason` |
 | `digest assign` | an adopted learning id and a `story:<id>` |
-| `run close` | every Task done, superseded, or failed; no running Dispatch other than the Run's coordinator Dispatch; no open or needs_human Decision; no text in the composer of an open Dispatch terminal other than the coordinator's, read from a rendered screen; and no untracked file and no branch ahead of its upstream in the Run's worktrees, unless `--keep-files-reviewed` is passed |
+| `run close` | every Task done, superseded, or failed; no running Dispatch other than the Run's coordinator Dispatch; no open or needs_human Decision; no text in the composer of an open Dispatch terminal other than the coordinator's, read from a rendered screen; and no untracked file and no branch ahead of its upstream in the Run's worktrees, unless `--keep-files-reviewed` is passed. TPC-1687: with `--abandon REASON`, no open or needs_human Decision, no pending or unknown launch reservation of the Run's Tasks, a readable worker list, and no open Dispatch started on another host; an agent Seat may not abandon a Run waiting at a person's gate |
 | `retro` | a `close` event with `retro_due` true, a pinned process with a `retro` step that runs after close, the Run's owner host, and a Seat with no Dispatch in the Run |
 | `retro record` | a Run due a retro, a FILE of findings each with at least one evidence reference, and the `tech` kind in the policy's `learning.kinds` |
 
@@ -731,13 +731,13 @@ Identifiers and flags come from argv. A body comes from a file path or stdin, as
 | `role_unfilled` | 3 | a process Role has no authorized Seat in the active crew | the Role, and `pod config apply` of a crew that fills it |
 | `reviewer_not_independent` | 3 | the reviewer Seat equals or is not independent of the developer Seat, or a Decision Role repeats on one artifact | the conflicting Seats and Dispatch ids |
 | `takeover_unsafe` | 3 | `pod takeover` has no evidence that the old coordinator stopped | the stop command for the old coordinator, and the evidence `pod takeover` accepts |
-| `owed_work` | 3 | `pod run close` finds a Task not `done`, `superseded`, or `failed`, a running Dispatch other than the coordinator's, or an open or `needs_human` Decision | each owed item, and `pod state story:<id>` |
+| `owed_work` | 3 | `pod run close` finds a Task not `done`, `superseded`, or `failed`, a running Dispatch other than the coordinator's, or an open or `needs_human` Decision. TPC-1687: under `--abandon`, an open or `needs_human` Decision, a `pending` or `unknown` launch reservation of one of the Run's Tasks, an unreadable worker list, or a `worker-stop` with no known outcome | each owed item, and `pod state story:<id>`; under `--abandon`, `pod decide cancel <id>`, `pod check`, or the same close command |
 | `unanswered_question` | 3 | `pod run close` reads text in the composer row of an open Dispatch terminal's rendered screen, or cannot read that screen | `orca terminal read --terminal <handle> --screen` |
 | `needs_file` | 3 | `pod run close` finds an untracked file or a branch ahead of its upstream in a worktree of the Run, and `--keep-files-reviewed` is not passed | each file, each branch ahead, and the close command with `--keep-files-reviewed` |
 | `tracker_unconfirmed` | 4 | `pod run close` has no tracker, or the tracker has not acked the outbox row of its `status` or `comment` step; or `pod groom` has an `estimate` or `comment` row not acked | a parked row and its tries, and the same close or groom command again |
 | `story_canceled` | 3 | `pod run close` sets the Story status and the tracker shows the Story canceled by a person; the Run is on hold | `pod state story:<id>` |
 | `open_pr` | 3 | before its `archive` step is done, `pod run close` reads an open PR for a `pr` event of the Run or for the branch of a Run worktree, or cannot read one | each open PR to merge or close, or the read that failed, and the same close command |
-| `wrong_host` | 3 | `pod run close` runs on a host other than the Run's `host`; or, under the `local` database kind, a config verb would activate a Revision that names another host (S27d) | the close command on the owner host; or name this host in the Revision, or set `db.kind` url |
+| `wrong_host` | 3 | `pod run close` runs on a host other than the Run's `host`, after settling that host's Dispatches under `--abandon` (TPC-1687); or, under the `local` database kind, a config verb would activate a Revision that names another host (S27d) | the close command on the owner host; or name this host in the Revision, or set `db.kind` url |
 | `learning_kind_unknown` | 3 | `pod learning add` or `pod learning import` names a kind outside the active policy's `learning.kinds` for its scope | the allowed kinds, and a policy Revision that adds the kind, activated by a person |
 | `learning_match_ambiguous` | 3 | `pod learning add` matches two or more learnings | `pod learning add FILE --area A --kind K --repeat-of <id>` for each matched id |
 | `retro_not_due` | 3 | `pod retro` or `pod retro record` names a Run with no `close` event, or one whose `close` event has `retro_due` false | `pod run close story:<id>`, or that nothing is owed |
@@ -1143,6 +1143,7 @@ A dependency is satisfied when it is `passed`, or `done`, which a Task reaches o
 | `failed` | `failed` | none. A failed Task is terminal. The rework Task in the same lineage replaces it, and the projector repoints the dependents' `deps` to the re-armed Task of the failed step |
 | any state except `done`, `failed`, and `superseded` | `hold` | a `timeout`, `cancel`, or `unknown` outcome, a cancel event, or a lineage at its rework limit |
 | `hold` | `ready` | the operator resumes after reconcile with `pod check --resume`, with no automatic retry |
+| `hold` | `superseded` | TPC-1687: `pod run close --abandon` ends the Run with no replacement Task, after moving each open Task to `hold` |
 | `pending`, `ready`, or `hold` | `superseded` | a `change_spec` Decision outcome applies a new Task spec Revision, and the replacement Task inherits the dependents |
 | `dispatched` or `delivered` | `superseded` | a `change_spec` Decision outcome applies a new Task spec Revision to the escalating Task, or a new plan Revision to a `decision: plan` Task. Pod stops its Dispatch first, so the worker never resumes on the old spec. An `accept_plan` outcome never supersedes |
 

@@ -75,6 +75,7 @@ function input(over: Partial<CloseInput> = {}): CloseInput {
     codeHost: makeFixtureCodeHost(),
     git: fakeGit(),
     actor,
+    person: true,
     ...over,
   };
 }

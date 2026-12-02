@@ -89,6 +89,7 @@ async function attempt(
     codeHost: ports.codeHost,
     git: ports.git,
     actor: ctx.actor,
+    person: false,
   });
   if (!closed.ok)
     return {
