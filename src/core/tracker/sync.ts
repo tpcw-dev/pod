@@ -4,7 +4,7 @@ import { canMove, TaskState } from "../domain/task-state.ts";
 import { moveTask } from "../ledger/move-task.ts";
 import type { ReceiptLog } from "../ledger/receipts.ts";
 import type { Db, Repo } from "../ports/db.ts";
-import type { TrackerPort } from "../ports/tracker.ts";
+import type { TrackerPort, TrackerStory } from "../ports/tracker.ts";
 
 export async function cancelRun(
   tx: Repo,
@@ -66,6 +66,7 @@ export interface Synced {
   status: string | null;
   canceled: boolean;
   error: string | null;
+  story: TrackerStory | null;
 }
 
 export async function syncStory(
@@ -86,6 +87,7 @@ export async function syncStory(
       status: null,
       canceled: false,
       error: read.ok ? "story_not_found" : (read.error ?? "failed"),
+      story: null,
     };
   const canceled = story.statusType === "canceled";
   await db.transaction(async (tx) => {
@@ -99,5 +101,5 @@ export async function syncStory(
     });
     if (canceled) await cancelRun(tx, run.run_id, story.status, input.host, at);
   });
-  return { status: story.status, canceled, error: null };
+  return { status: story.status, canceled, error: null, story };
 }

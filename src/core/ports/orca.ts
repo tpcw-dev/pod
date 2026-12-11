@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z, type ZodType } from "zod";
 
 export interface OrcaPort {
   version(): Promise<OrcaVersion>
@@ -352,3 +352,30 @@ export type WorktreeResult = z.infer<typeof WorktreeResult>;
 
 export const LooseResult = z.looseObject({});
 export type SendResult = z.infer<typeof LooseResult>;
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+export function receiptOf<T>(
+  record: ReceiptRecord,
+  schema: ZodType<T>,
+): Receipt<T> {
+  const raw = parseJson(record.stdout);
+  let result: T | null = null;
+  if (raw !== null && typeof raw === "object" && "result" in raw) {
+    const parsed = schema.safeParse(raw.result);
+    if (parsed.success) result = parsed.data;
+  }
+  return {
+    verb: record.verb,
+    exitCode: record.exitCode,
+    result,
+    raw: raw !== null && typeof raw === "object" ? raw : null,
+    orcaVersion: record.orcaVersion,
+  };
+}

@@ -1,7 +1,13 @@
+import { z, type ZodType } from "zod";
 import { Json } from "../domain/json.ts";
 import type { Repo } from "../ports/db.ts";
 import type { DocsReceiptRecord, DocsReceiptSink } from "../ports/docs.ts";
-import type { ReceiptRecord, ReceiptSink } from "../ports/orca.ts";
+import {
+  receiptOf,
+  type Receipt,
+  type ReceiptRecord,
+  type ReceiptSink,
+} from "../ports/orca.ts";
 import type {
   TrackerReceiptRecord,
   TrackerReceiptSink,
@@ -53,4 +59,24 @@ export function receiptLog(
       await append(record);
     },
   };
+}
+
+const RecordedReceipt = z.looseObject({
+  verb: z.string(),
+  argv: z.array(z.string()),
+  exitCode: z.number(),
+  signal: z.string().nullable(),
+  stdout: z.string(),
+  stderr: z.string(),
+  startedAt: z.string(),
+  endedAt: z.string(),
+  orcaVersion: z.string(),
+});
+
+export function recordedReceipt<T>(
+  payload: unknown,
+  schema: ZodType<T>,
+): Receipt<T> | null {
+  const record = RecordedReceipt.safeParse(payload);
+  return record.success ? receiptOf(record.data, schema) : null;
 }
