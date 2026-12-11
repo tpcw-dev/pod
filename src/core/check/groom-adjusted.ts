@@ -16,6 +16,7 @@ export function groomSnap(db: Db, run: Run): Promise<AdjustmentSnap> {
   return adjustmentSnap(db, runStory(run));
 }
 
+/** Writes one groom_adjusted event when the Story pod check read differs from its last proposal. */
 export async function checkAdjustment(
   db: Db,
   story: TrackerStory,
