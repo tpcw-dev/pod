@@ -14,12 +14,28 @@ import type {
 import { refuse, type Outcome, type Refused } from "../domain/outcome.ts";
 import { failure, launchOutcome, stopOnOpen } from "../ledger/launch.ts";
 import { derivedOpKey, newestAttempt, nextAttempt } from "../ledger/op-key.ts";
-import type { ReceiptLog } from "../ledger/receipts.ts";
+import { recordedReceipt, type ReceiptLog } from "../ledger/receipts.ts";
 import { recordRunManifest } from "../manifest/run-manifest.ts";
-import type { Db } from "../ports/db.ts";
-import type { OrcaPort } from "../ports/orca.ts";
+import type { Db, Repo } from "../ports/db.ts";
+import {
+  RunCreateResult as RunCreateReply,
+  type OrcaPort,
+} from "../ports/orca.ts";
 import { projectSteps } from "../process/project.ts";
-import type { TrackerPort } from "../ports/tracker.ts";
+import type { TrackerPort, TrackerStory } from "../ports/tracker.ts";
+import {
+  adjustmentSnap,
+  crossMessage,
+  groomLockKey,
+  GroomRecheck,
+  needsGroom,
+  newestAdjustmentId,
+  pendingCross,
+  readAdjustment,
+  recheckGroom,
+  type AdjustmentSnap,
+} from "../groom/adjusted.ts";
+import { drainOutbox } from "../tracker/outbox.ts";
 import { activeOf, activeProcesses } from "../process/active.ts";
 import {
   fits,
@@ -68,11 +84,17 @@ export interface RunCreateResult {
 interface Context {
   db: Db;
   orca: OrcaPort;
+  tracker: TrackerPort | null;
   log: ReceiptLog;
   input: RunCreateInput;
   process: Revision;
   steps: Step[];
   size: Size;
+  stage: string;
+  crew: Revision;
+  policy: Revision;
+  tracked: Tracked;
+  seen: number | null;
 }
 
 const RunRef = z.looseObject({ run_id: z.string() });
@@ -130,6 +152,8 @@ interface Tracked {
   stage: string | null;
   kickoffLine: ProcessRef | null;
   fields: Pick<Story, "status" | "title" | "kickoff_line">;
+  story: TrackerStory | null;
+  snap: AdjustmentSnap | null;
 }
 
 const untracked: Tracked = {
@@ -137,14 +161,21 @@ const untracked: Tracked = {
   stage: null,
   kickoffLine: null,
   fields: { status: null, title: null, kickoff_line: null },
+  story: null,
+  snap: null,
 };
 
 async function readTracked(
+  db: Db,
   tracker: TrackerPort | null,
   log: ReceiptLog,
   input: RunCreateInput,
 ): Promise<Tracked | Refused> {
   if (tracker === null) return untracked;
+  const snap = await adjustmentSnap(db, {
+    provider: input.provider,
+    external_id: input.story,
+  });
   log.at({ run_id: null, task_id: null, op_key: null });
   const read = await tracker.readStory({
     provider: input.provider,
@@ -170,6 +201,8 @@ async function readTracked(
       title: story.title,
       kickoff_line: story.kickoffText,
     },
+    story,
+    snap,
   };
 }
 
@@ -190,7 +223,7 @@ export async function selectRun(
   input: RunCreateInput,
 ): Promise<{ ok: true; selected: Selected } | Refused> {
   const story = `story:${input.story}`;
-  const tracked = await readTracked(tracker, log, input);
+  const tracked = await readTracked(db, tracker, log, input);
   if ("ok" in tracked) return tracked;
   const size = input.size ?? tracked.size;
   const stage = input.stage ?? tracked.stage;
@@ -249,6 +282,121 @@ export async function selectRun(
   };
 }
 
+/** Records and delivers what the tracker read shows since the last groom; never refuses. */
+async function groomReadback(
+  ctx: Pick<Context, "db" | "log" | "input" | "tracked">,
+  tracker: TrackerPort,
+): Promise<void> {
+  const { db, log, input, tracked } = ctx;
+  if (tracked.story === null || tracked.snap === null) return;
+  const drain = {
+    run_id: null,
+    generation: 0,
+    host: input.host,
+    now: input.now,
+  };
+  await pendingCross(db, tracker, log, tracked.story.ref, drain);
+  const adjustment = await readAdjustment(db, tracked.story, {
+    via: "run_create",
+    host: input.host,
+    now: input.now,
+    snap: tracked.snap,
+  });
+  if (adjustment !== null)
+    await drainOutbox(db, tracker, log, {
+      ...drain,
+      op_keys: [adjustment.op_key],
+    });
+}
+
+type Opened =
+  | { kind: "open"; operation: Operation }
+  | { kind: "created" }
+  | { kind: "refused"; refusal: Refused };
+
+function changedRefusal(story: string, recheck: GroomRecheck, command: string) {
+  return recheck.reason === "read"
+    ? refuse("failed", recheck.detail, [command])
+    : refuse(
+        "needs_groom",
+        `${story} changed while run create ran (${recheck.reason}: ${recheck.detail}); nothing was written`,
+        [`pod groom ${story}`],
+      );
+}
+
+/** The groom question both transactions ask under lockGroom: a cross not yet regroomed, or a Story changed since the entry read. */
+async function groomBlock(
+  tx: Repo,
+  ctx: Context,
+): Promise<GroomRecheck | null> {
+  const { input, tracked } = ctx;
+  const needs = await needsGroom(tx, {
+    provider: input.provider,
+    external_id: input.story,
+  });
+  if (needs.needs)
+    return new GroomRecheck(
+      "cross",
+      crossMessage(
+        input.story,
+        needs.before,
+        needs.after,
+        needs.open,
+        "it is back in Pending-groom",
+      ),
+    );
+  if (ctx.tracker === null || tracked.story === null) return null;
+  return recheckGroom(tx, ctx.tracker, ctx.log, tracked.story, ctx.seen, {
+    skipUngroomed: true,
+  });
+}
+
+async function openAttempt(
+  ctx: Context,
+  opKey: string,
+  at: Date,
+): Promise<Opened> {
+  const { db, input, tracked } = ctx;
+  const story = `story:${input.story}`;
+  return db.transaction(async (tx): Promise<Opened> => {
+    await tx.lockGroom(
+      groomLockKey({ provider: input.provider, external_id: input.story }),
+    );
+    const operation = await tx.getOperation(opKey);
+    if (operation !== null) return { kind: "open", operation };
+    const blocked = await groomBlock(tx, ctx);
+    if (blocked?.reason === "cross")
+      return {
+        kind: "refused",
+        refusal: refuse("needs_groom", blocked.detail, [`pod groom ${story}`]),
+      };
+    if (blocked !== null)
+      return {
+        kind: "refused",
+        refusal: changedRefusal(story, blocked, input.command),
+      };
+    const inserted = await tx.insertOperation({
+      op_key: opKey,
+      intent: "run_create",
+      owner_generation: 1,
+      at,
+    });
+    if (!inserted.created)
+      return { kind: "open", operation: inserted.operation };
+    await tx.upsertStory({
+      provider: input.provider,
+      external_id: input.story,
+      size: ctx.size,
+      stage: ctx.stage,
+      run_id: null,
+      dependencies: [],
+      synced_at: at,
+      ...tracked.fields,
+    });
+    return { kind: "created" };
+  });
+}
+
 export async function runCreate(
   db: Db,
   orca: OrcaPort,
@@ -261,9 +409,28 @@ export async function runCreate(
   if (!chosen.ok) return chosen;
   const { tracked, size, stage, process, steps, crew, policy } =
     chosen.selected;
-  const projectRef = input.project ?? null;
+  if (tracker !== null)
+    await groomReadback({ db, log, input, tracked }, tracker);
+  const seen = await newestAdjustmentId(db, {
+    provider: input.provider,
+    external_id: input.story,
+  });
   const { version } = await orca.version();
-  const ctx: Context = { db, orca, log, input, process, steps, size };
+  const ctx: Context = {
+    db,
+    orca,
+    tracker,
+    log,
+    input,
+    process,
+    steps,
+    size,
+    stage,
+    crew,
+    policy,
+    tracked,
+    seen,
+  };
   const opKey = await attemptOf(
     db,
     derivedOpKey("run_create", {
@@ -271,28 +438,10 @@ export async function runCreate(
       external_id: input.story,
     }),
   );
-  const now = input.now();
-  const first = await db.transaction(async (tx) => {
-    const inserted = await tx.insertOperation({
-      op_key: opKey,
-      intent: "run_create",
-      owner_generation: 1,
-      at: now,
-    });
-    if (inserted.created)
-      await tx.upsertStory({
-        provider: input.provider,
-        external_id: input.story,
-        size,
-        stage,
-        run_id: null,
-        dependencies: [],
-        synced_at: now,
-        ...tracked.fields,
-      });
-    return inserted;
-  });
-  if (!first.created) return recorded(ctx, first.operation, opKey, version);
+  const first = await openAttempt(ctx, opKey, input.now());
+  if (first.kind === "refused") return first.refusal;
+  if (first.kind === "open")
+    return recorded(ctx, first.operation, opKey, version);
 
   log.at({ run_id: null, task_id: null, op_key: opKey });
   const receipt = await orca.runCreate({
@@ -325,7 +474,26 @@ export async function runCreate(
       "pod check",
     ]);
   }
-  const runId = receipt.result.run.id;
+  return settled(ctx, opKey, receipt.result.run.id, version);
+}
+
+type Settled =
+  | { kind: "run" }
+  | { kind: "recorded"; operation: Operation }
+  | { kind: "needs_groom"; recheck: GroomRecheck };
+
+/**
+ * The transaction that inserts the Run, under lockGroom. A Story that needs a
+ * groom, or changed since the entry read, gets a failed attempt that names the
+ * Orca run instead of a Run.
+ */
+async function settleCreated(
+  ctx: Context,
+  opKey: string,
+  runId: string,
+): Promise<Settled> {
+  const { input, crew, policy, process, tracked } = ctx;
+  const ref = { provider: input.provider, external_id: input.story };
   const hash = snapshotHash(
     {
       crew: crew.id,
@@ -335,7 +503,28 @@ export async function runCreate(
     {},
   );
   const at = input.now();
-  await db.transaction(async (tx) => {
+  return ctx.db.transaction(async (tx): Promise<Settled> => {
+    await tx.lockGroom(groomLockKey(ref));
+    const operation = await tx.getOperation(opKey);
+    if (operation !== null && operation.status !== "pending")
+      return { kind: "recorded", operation };
+    const recheck = await groomBlock(tx, ctx);
+    if (recheck?.reason === "read") throw recheck;
+    if (recheck !== null) {
+      await tx.moveOperation(
+        opKey,
+        "done",
+        {
+          outcome: "failed",
+          verb: "run-create",
+          refused: "needs_groom",
+          reason: recheck.reason,
+          orca_run_id: runId,
+        },
+        at,
+      );
+      return { kind: "needs_groom", recheck };
+    }
     const rate = await tx.getActivation(activeRate);
     await tx.insertRun({
       run_id: runId,
@@ -358,14 +547,14 @@ export async function runCreate(
       effective_gate_map: {},
       hash,
       pinned_at: at,
-      project: projectRef,
+      project: input.project ?? null,
       profile: activeProfile(policy.value),
     });
     await tx.upsertStory({
       provider: input.provider,
       external_id: input.story,
-      size,
-      stage,
+      size: ctx.size,
+      stage: ctx.stage,
       run_id: runId,
       dependencies: [],
       synced_at: at,
@@ -377,8 +566,48 @@ export async function runCreate(
       { run_id: runId, created_by: input.coordinator },
       at,
     );
+    return { kind: "run" };
   });
+}
+
+async function settled(
+  ctx: Context,
+  opKey: string,
+  runId: string,
+  version: string,
+): Promise<Outcome<RunCreateResult>> {
+  const story = `story:${ctx.input.story}`;
+  let result: Settled;
+  try {
+    result = await settleCreated(ctx, opKey, runId);
+  } catch (error) {
+    if (error instanceof GroomRecheck)
+      return changedRefusal(story, error, ctx.input.command);
+    throw error;
+  }
+  if (result.kind === "recorded")
+    return recorded(ctx, result.operation, opKey, version);
+  if (result.kind === "needs_groom")
+    return refuse(
+      "needs_groom",
+      `${story} needs a groom (${result.recheck.reason}: ${result.recheck.detail}); no Run was recorded; Orca run ${runId} is left empty`,
+      [`pod groom ${story}`],
+    );
   return project(ctx, runId, opKey, version);
+}
+
+async function receiptRunId(
+  ctx: Context,
+  opKey: string,
+): Promise<string | null> {
+  const event = await ctx.db.receiptEvent(opKey, "run-create");
+  if (event === null) return null;
+  const receipt = recordedReceipt(event.payload, RunCreateReply);
+  if (receipt === null || receipt.result === null) return null;
+  const outcome = launchOutcome(receipt);
+  return outcome.kind === "unknown" || outcome.kind === "failed"
+    ? null
+    : receipt.result.run.id;
 }
 
 function failedAttempt(operation: Operation | null): boolean {
@@ -413,6 +642,10 @@ async function recorded(
       `op key ${opKey} belongs to intent ${operation.intent}`,
       ["pass a new --op-key"],
     );
+  if (operation.status === "pending") {
+    const runId = await receiptRunId(ctx, opKey);
+    if (runId !== null) return settled(ctx, opKey, runId, version);
+  }
   if (operation.status === "unknown" || operation.status === "pending")
     return stopOnOpen(
       ctx.orca,

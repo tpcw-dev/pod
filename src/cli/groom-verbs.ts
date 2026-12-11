@@ -6,6 +6,7 @@ import { Size } from "../core/domain/ledger.ts";
 import type { Refusal } from "../core/domain/outcome.ts";
 import {
   activeGroomRevision,
+  groomLines,
   noActiveGroom,
   proposeGroom,
 } from "../core/groom/propose.ts";
@@ -43,6 +44,7 @@ export const GroomInput = z.strictObject({
   asserts: Many,
   check: Many,
   files: Many,
+  project: z.string().min(1).optional(),
   json: z.boolean().optional(),
 });
 type GroomInput = z.infer<typeof GroomInput>;
@@ -99,6 +101,27 @@ export const GroomOutput = z.object({
   op_key: z.string(),
   recorded: z.boolean(),
   delivered: z.object({ acked: z.int(), failed: z.int() }),
+  gates: z.array(
+    z.object({
+      gate: z.string(),
+      type: z.enum(["AQA", "HQA"]).nullable(),
+      keeper: z.string().nullable(),
+      source: z.string(),
+    }),
+  ),
+  route: z.object({
+    profile: z.string().nullable(),
+    moved: z.boolean(),
+    status: z.string(),
+    reason: z.string().nullable(),
+  }),
+  overlap: z.array(
+    z.object({ story: z.string(), run_id: z.string(), path: z.string() }),
+  ),
+  overlap_unread: z.array(
+    z.object({ story: z.string(), run_id: z.string(), reason: z.string() }),
+  ),
+  adjusted: z.array(z.string()),
 });
 type GroomOutput = z.infer<typeof GroomOutput>;
 
@@ -177,6 +200,7 @@ export function groomCommand(input: Omit<GroomInput, "json">): string {
     ...many("--asserts", input.asserts),
     ...many("--check", input.check),
     ...many("--files", input.files),
+    ...one("--project", input.project),
   ].join(" ");
 }
 
@@ -230,6 +254,7 @@ export async function groomVerb(input: GroomInput): Promise<GroomOutput> {
       host: host.hostId,
       actor,
       command: groomCommand(input),
+      project: input.project ?? null,
       now: () => new Date(),
     });
     throwRecordRefusal(tracker.recordRefusals());
@@ -244,6 +269,7 @@ export function renderGroom(output: GroomOutput): string {
   return [
     output.body,
     "",
+    ...groomLines(output),
     ...output.sites.map(
       (site) => `${site.kind} ${site.path}:${site.line} ${site.function}`,
     ),

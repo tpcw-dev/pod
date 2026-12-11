@@ -37,6 +37,7 @@ const reader: RepoReader = {
   exists: () => Promise.resolve(true),
   runCheck: (_repo, _sha, command) =>
     Promise.resolve({ command, state: "fails", exit: 1 }),
+  changedFiles: () => Promise.resolve([]),
 };
 
 function input(over: Partial<ProposeInput> = {}): ProposeInput {
@@ -64,11 +65,28 @@ function input(over: Partial<ProposeInput> = {}): ProposeInput {
 
 const processes = mkdtempSync(join(tmpdir(), "pod-groom-process-"));
 
+// S20c: a proposal needs a gate, so the processes gate their one step on
+// review and the policy maps it. The fixtures' comment bodies carry the Gates
+// table and a second readStory for the commit recheck; both are hand-edited.
+const policyFile = join(processes, "policy.yaml");
+writeFileSync(
+  policyFile,
+  [
+    "kind: policy",
+    "name: groom-proposal",
+    "schema_version: 1",
+    "value:",
+    "  gates:",
+    "    review: { keeper: reviewer-seat, type: AQA }",
+    "",
+  ].join("\n"),
+);
+
 function processFile(name: string, selector: string): string {
   const path = join(processes, `${name}.yaml`);
   writeFileSync(
     path,
-    readFileSync("test/replay/stale-dispatch-id/process.yaml", "utf8")
+    readFileSync("test/replay/gate-scenario/process-review.yaml", "utf8")
       .replace(/^name: .*$/m, `name: ${name}`)
       .replace(/^ {2}selector: .*$/m, `  selector: ${selector}`),
   );
@@ -87,7 +105,7 @@ describeDb("groom-proposal", () => {
     await resetDb();
     conn = openDb();
     for (const path of [
-      "test/replay/stale-dispatch-id/policy.yaml",
+      policyFile,
       "test/replay/stale-dispatch-id/crew.yaml",
       "specs/groom/default.yaml",
       processFile("impl-small", "{ stage: impl, size: [xs, s] }"),
@@ -148,6 +166,10 @@ describeDb("groom-proposal", () => {
         "Size: m",
         "Kickoff: impl-medium@1",
         "Reason: one design choice",
+        "Gates:",
+        "| Gate | Type | Gatekeeper | Status |",
+        "| -- | -- | -- | -- |",
+        "| review | AQA | reviewer-seat | pending |",
         proved,
       ].join("\n"),
     );
@@ -163,12 +185,14 @@ describeDb("groom-proposal", () => {
     });
     expect(await trackerReceipts(conn)).toEqual([
       { verb: "readStory", operation: "Story" },
+      { verb: "readStory", operation: "Story" },
       { verb: "setEstimate", operation: "SetEstimate" },
       { verb: "readback", operation: "Story" },
       { verb: "readback", operation: "StoryComments" },
       { verb: "postComment", operation: "PostComment" },
       { verb: "readback", operation: "Story" },
       { verb: "readback", operation: "StoryComments" },
+      { verb: "readStory", operation: "Story" },
       { verb: "readStory", operation: "Story" },
     ]);
     const { events, outbox } = await written();
@@ -195,6 +219,15 @@ describeDb("groom-proposal", () => {
             checks: 1,
           },
           proved,
+          gates: [
+            {
+              gate: "review",
+              type: "AQA",
+              keeper: "reviewer-seat",
+              source: "process",
+            },
+          ],
+          gate_rows: null,
         },
       },
     ]);

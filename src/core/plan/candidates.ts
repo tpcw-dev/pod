@@ -7,11 +7,9 @@ import { seatProviders, SeatsInvalid } from "../dispatch/seats.ts";
 import { activeProcesses } from "../process/active.ts";
 import type { ActiveProcess } from "../process/select.ts";
 import { roadmapPage, roadmapSection } from "../state/sections.ts";
+import { groomStatus, launchableStatus } from "../tracker/statuses.ts";
 import { seatedProjects, type PlanHost, type SeatedProject } from "./host.ts";
 import type { PlanStory } from "./rank.ts";
-
-const launchableStatus = "Todo";
-const groomStatus = "Pending-groom";
 
 export interface PartialRead {
   project: string;

@@ -53,6 +53,8 @@ export const RefusalCode = z.enum([
   "points_invalid",
   "split_required",
   "proposal_invalid",
+  "gates_empty",
+  "needs_groom",
 ]);
 export type RefusalCode = z.infer<typeof RefusalCode>;
 

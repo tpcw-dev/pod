@@ -53,6 +53,17 @@ export interface TrackerStory {
   kickoffText: string | null;
   status: string;
   statusType: string;
+  description: string | null;
+  parent: StoryRef | null;
+  changedBy: {
+    estimate: TrackerChange | null;
+    description: TrackerChange | null;
+  };
+}
+
+export interface TrackerChange {
+  actor: string | null;
+  at: string;
 }
 
 export interface StoryQuery {

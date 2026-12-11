@@ -789,6 +789,15 @@ function makeRepo(x: Executor): Repo {
       return rows.map(toRun);
     },
 
+    async listOpenRuns() {
+      const rows = await x
+        .select()
+        .from(run)
+        .where(inArray(run.state, ["active", "hold"]))
+        .orderBy(asc(run.createdAt), asc(run.runId));
+      return rows.map(toRun);
+    },
+
     async newestRunEventId(runId) {
       const [row] = await x
         .select({ id: event.id })
@@ -1069,6 +1078,12 @@ function makeRepo(x: Executor): Repo {
     async lockClaim(story) {
       await x.execute(
         sql`select pg_advisory_xact_lock(hashtext(${`claim:${story}`}))`,
+      );
+    },
+
+    async lockGroom(story) {
+      await x.execute(
+        sql`select pg_advisory_xact_lock(hashtext(${`groom:${story}`}))`,
       );
     },
 
@@ -1943,6 +1958,22 @@ function makeRepo(x: Executor): Repo {
         )
         .orderBy(asc(event.id));
       return rows.map(toEvent);
+    },
+
+    async receiptEvent(opKey, verb) {
+      const [row] = await x
+        .select()
+        .from(event)
+        .where(
+          and(
+            eq(event.type, "receipt"),
+            eq(event.opKey, opKey),
+            sql`${event.source}->>'verb' = ${verb}`,
+          ),
+        )
+        .orderBy(desc(event.id))
+        .limit(1);
+      return row === undefined ? null : toEvent(row);
     },
 
     async recordTrigger(row) {

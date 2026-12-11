@@ -102,6 +102,8 @@ export interface Repo {
   getRun(runId: string): Promise<Run | null>;
   lockRun(runId: string): Promise<Run | null>;
   listHostRuns(host: string, states: readonly RunState[]): Promise<Run[]>;
+  /** The Runs in state active or hold, on every host this ledger serves. */
+  listOpenRuns(): Promise<Run[]>;
   /** The newest event of the Run that records a fact; receipts are not facts. */
   newestRunEventId(runId: string): Promise<number | null>;
   setRunState(runId: string, state: RunState): Promise<void>;
@@ -144,6 +146,8 @@ export interface Repo {
   unresolvedWorkers(host: string): Promise<string[]>;
   lockQuota(host: string): Promise<void>;
   lockClaim(story: string): Promise<void>;
+  /** Serializes every writer of groom_proved or groom_adjusted for one Story until the transaction ends. */
+  lockGroom(story: string): Promise<void>;
   insertLearning(row: NewLearning): Promise<Learning>;
   listLearnings(filter: LearningFilter): Promise<Learning[]>;
   getLearning(id: number): Promise<Learning | null>;
@@ -225,6 +229,8 @@ export interface Repo {
     payload: Record<string, Json>,
   ): Promise<Event | null>;
   eventsWith(type: EventType, payload: Record<string, Json>): Promise<Event[]>;
+  /** The newest receipt event under an op key whose source verb is the given one. */
+  receiptEvent(opKey: string, verb: string): Promise<Event | null>;
   recordTrigger(row: NewEvent): Promise<{ event: Event; created: boolean }>;
   claimStandupDay(row: NewEvent): Promise<{ event: Event; created: boolean }>;
   tryLockTick(host: string, agenda?: "meta"): Promise<boolean>;
