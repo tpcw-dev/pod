@@ -39,6 +39,7 @@ export const RefusalCode = z.enum([
   "learning_kind_unknown",
   "learning_match_ambiguous",
   "retro_not_due",
+  "not_coordinator",
   "ruling_exists",
   "not_held",
   "not_marked",

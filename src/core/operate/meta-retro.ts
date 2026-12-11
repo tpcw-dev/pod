@@ -105,6 +105,7 @@ async function retroOne(
     host: ctx.host,
     capacity,
     codeHost: deps.codeHost,
+    caller: run.coordinator,
     command: `pod retro run:${runId} --seat ${seat} --generation ${run.owner_generation}`,
     now: () => ctx.now,
   });
