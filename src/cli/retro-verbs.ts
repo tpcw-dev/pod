@@ -51,6 +51,7 @@ export async function retroRunVerb(
       host: host.hostId,
       capacity: await hostCapacity(db, host.hostId, new Date()),
       codeHost: codeHostFor(),
+      caller: process.env["POD_COORDINATOR"] ?? "",
       command,
       now: () => new Date(),
     }),

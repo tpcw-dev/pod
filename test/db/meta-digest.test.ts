@@ -120,6 +120,28 @@ describeDb("meta retro and digest steps", () => {
     });
   });
 
+  test("the slot retros a Run whose coordinator differs from the tick's POD_COORDINATOR", async () => {
+    const saved = process.env["POD_COORDINATOR"];
+    process.env["POD_COORDINATOR"] = "term_other";
+    try {
+      await seedMorning(conn);
+      await retroDueRun(conn, t0);
+      const { orca } = replay(conn, retroLaunch);
+      const record = await slot(after, { orca });
+      orca.assertDone();
+      expect(stepOf(record, "retro")).toMatchObject({
+        detail: {
+          runs: [
+            { run_id: "run_1", state: "dispatched", dispatch_id: "ctx_retro" },
+          ],
+        },
+      });
+    } finally {
+      if (saved === undefined) delete process.env["POD_COORDINATOR"];
+      else process.env["POD_COORDINATOR"] = saved;
+    }
+  });
+
   test("a retro-capable seat holding a Dispatch on another Task of the Run is skipped", async () => {
     await seedMorning(conn);
     await retroDueRun(conn, t0);

@@ -640,7 +640,7 @@ export const verbs: readonly VerbRow<unknown, unknown>[] = [
     sideEffect: "orca",
     cancelBy: ["coordinator", "operator"],
     evidenceRequired: [
-      "a `close` event with `retro_due` true, a pinned process with a `retro` step that runs after close, the Run's owner host, and a Seat with no Dispatch in the Run",
+      "a `close` event with `retro_due` true, a pinned process with a `retro` step that runs after close, the Run's owner host, a caller whose `POD_COORDINATOR` is the Run's coordinator, and a Seat with no Dispatch in the Run",
     ],
     meta: retroMeta,
   }),

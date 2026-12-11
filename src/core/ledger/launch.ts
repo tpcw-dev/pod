@@ -62,6 +62,11 @@ export function runtimeError(raw: unknown): string | null {
   return named.length > 0 ? named.join(": ") : (result?.lastError ?? null);
 }
 
+export function failedWith(message: string, raw: unknown): string {
+  const error = runtimeError(raw);
+  return error === null ? message : `${message}: ${error}`;
+}
+
 type Unknown = Extract<LaunchOutcome, { kind: "unknown" }>;
 
 function requestIdOf({ result, error }: z.infer<typeof Envelope>) {

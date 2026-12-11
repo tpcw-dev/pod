@@ -4,7 +4,12 @@ import { Json } from "../domain/json.ts";
 import type { Task } from "../domain/ledger.ts";
 import { refuse, type Checked, type Refused } from "../domain/outcome.ts";
 import { TaskTransitionInvalid, type TaskState } from "../domain/task-state.ts";
-import { failure, launchOutcome, stopOnOpen } from "../ledger/launch.ts";
+import {
+  failedWith,
+  failure,
+  launchOutcome,
+  stopOnOpen,
+} from "../ledger/launch.ts";
 import { moveTask } from "../ledger/move-task.ts";
 import { derivedOpKey } from "../ledger/op-key.ts";
 import type { ReceiptLog } from "../ledger/receipts.ts";
@@ -49,6 +54,7 @@ interface TaskPlan {
 }
 
 const TaskRef = z.looseObject({ task_id: z.string() });
+const StoredFailure = z.looseObject({ raw: z.unknown() });
 const Deps = z.array(z.string());
 const satisfied: readonly TaskState[] = ["passed", "done"];
 const terminal: readonly TaskState[] = ["done", "failed", "superseded"];
@@ -286,9 +292,14 @@ export async function createTask(
       );
     const task = TaskRef.safeParse(operation.result_ref);
     if (!task.success)
-      return refuse("failed", `task-create for step ${step.id} failed before`, [
-        "pod check",
-      ]);
+      return refuse(
+        "failed",
+        failedWith(
+          `task-create for step ${step.id} failed before`,
+          StoredFailure.safeParse(operation.result_ref).data?.raw,
+        ),
+        ["pod check"],
+      );
     return { ok: true, taskId: task.data.task_id };
   }
   const { receipt, outcome } = await callTaskCreate(ctx, plan);
@@ -329,9 +340,11 @@ export async function createTask(
           `task-create for step ${step.id} has no known outcome`,
           [ctx.command, "pod check"],
         )
-      : refuse("failed", `task-create for step ${step.id} failed`, [
-          "pod check",
-        ]);
+      : refuse(
+          "failed",
+          failedWith(`task-create for step ${step.id} failed`, receipt.raw),
+          ["pod check"],
+        );
   }
   const taskId = receipt.result.task.id;
   await db.transaction(async (tx) => {

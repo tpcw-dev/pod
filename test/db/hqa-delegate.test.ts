@@ -539,7 +539,7 @@ describeDb("a delegated FAIL on a rework edge", () => {
     expect(await tasks()).toHaveLength(3);
     expect((await conn.db.getRun("run_1"))?.state).toBe("hold");
     expect(await check([checkOnly, list])).toContain(
-      "task-create for step build failed before",
+      "task-create for step build failed before: bad_request: no",
     );
     expect(await tasks()).toHaveLength(3);
   });

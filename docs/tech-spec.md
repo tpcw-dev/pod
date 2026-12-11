@@ -691,7 +691,7 @@ The evidence each side-effect verb requires before it acts:
 | `digest decide` | a shown proposal number, a verdict, and a `--reason` |
 | `digest assign` | an adopted learning id and a `story:<id>` |
 | `run close` | every Task done, superseded, or failed; no running Dispatch other than the Run's coordinator Dispatch; no open or needs_human Decision; no text in the composer of an open Dispatch terminal other than the coordinator's, read from a rendered screen; and no untracked file and no branch ahead of its upstream in the Run's worktrees, unless `--keep-files-reviewed` is passed. TPC-1687: with `--abandon REASON`, no open or needs_human Decision, no pending or unknown launch reservation of the Run's Tasks, a readable worker list, and no open Dispatch started on another host; an agent Seat may not abandon a Run waiting at a person's gate |
-| `retro` | a `close` event with `retro_due` true, a pinned process with a `retro` step that runs after close, the Run's owner host, and a Seat with no Dispatch in the Run |
+| `retro` | a `close` event with `retro_due` true, a pinned process with a `retro` step that runs after close, the Run's owner host, a caller whose `POD_COORDINATOR` is the Run's coordinator, and a Seat with no Dispatch in the Run |
 | `retro record` | a Run due a retro, a FILE of findings each with at least one evidence reference, and the `tech` kind in the policy's `learning.kinds` |
 
 #### JSON envelope
@@ -741,6 +741,7 @@ Identifiers and flags come from argv. A body comes from a file path or stdin, as
 | `learning_kind_unknown` | 3 | `pod learning add` or `pod learning import` names a kind outside the active policy's `learning.kinds` for its scope | the allowed kinds, and a policy Revision that adds the kind, activated by a person |
 | `learning_match_ambiguous` | 3 | `pod learning add` matches two or more learnings | `pod learning add FILE --area A --kind K --repeat-of <id>` for each matched id |
 | `retro_not_due` | 3 | `pod retro` or `pod retro record` names a Run with no `close` event, or one whose `close` event has `retro_due` false | `pod run close story:<id>`, or that nothing is owed |
+| `not_coordinator` | 3 | `pod retro` runs with `POD_COORDINATOR` unset or other than the Run's coordinator (TPC-1733); nothing is written and Orca is not called | running the same `pod retro` in the coordinator's terminal, or `pod takeover story:<id> --generation <g>` then `pod retro ... --generation <g+1> --op-key <new>` |
 | `ruling_exists` | 3 | `pod digest decide` names a proposal that already has a ruling | `pod brief` and `pod digest queue` |
 | `points_invalid` | 3 | `pod groom --points N` names a point not on the groom Revision's `scale` | the scale's points |
 | `split_required` | 3 | `pod groom` reaches points at or above the groom Revision's `split_at`, given or defaulted | split the Story into children of at most `child_max` points |
@@ -772,7 +773,7 @@ Identifiers and flags come from argv. A body comes from a file path or stdin, as
 
 Spec clarification: TPC-1478. `identity_missing` and `activation_needs_person` fire before any write, so a refused call stores no Revision. The operator check reads the active global policy's `principals`; when no global policy is active or it lists none, the check passes, so a fresh install can apply its first policy.
 
-Spec clarification: S25b. Every error code has a `class`, `guardrail` or `data`, in `errorClasses` in `src/cli/errors.ts`. A guardrail code is a rule the operator chose refusing the call: `drained`, `task_not_ready`, `quota_exhausted`, `role_unfilled`, `reviewer_not_independent`, `release_refused`, `takeover_unsafe`, the four `receipt_*` codes, `decision_denied`, `decision_budget_exhausted`, `gate_lift_refused`, `deploy_revision_mismatch`, `deploy_not_waiting`, `activation_needs_person`, `owed_work`, `unanswered_question`, `needs_file`, `story_canceled`, `open_pr`, `wrong_host`, `retro_not_due`, `ruling_exists`, `usage_hold`, and `attention_paused`. Every other code is a data code: the input, the state, or the environment was wrong. `pod brief` counts guardrail codes in its `guardrails` section and never lists a data code.
+Spec clarification: S25b. Every error code has a `class`, `guardrail` or `data`, in `errorClasses` in `src/cli/errors.ts`. A guardrail code is a rule the operator chose refusing the call: `drained`, `task_not_ready`, `quota_exhausted`, `role_unfilled`, `reviewer_not_independent`, `release_refused`, `takeover_unsafe`, the four `receipt_*` codes, `decision_denied`, `decision_budget_exhausted`, `gate_lift_refused`, `deploy_revision_mismatch`, `deploy_not_waiting`, `activation_needs_person`, `owed_work`, `unanswered_question`, `needs_file`, `story_canceled`, `open_pr`, `wrong_host`, `retro_not_due`, `not_coordinator`, `ruling_exists`, `usage_hold`, and `attention_paused`. Every other code is a data code: the input, the state, or the environment was wrong. `pod brief` counts guardrail codes in its `guardrails` section and never lists a data code.
 
 #### Op keys
 

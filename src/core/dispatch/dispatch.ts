@@ -7,7 +7,7 @@ import {
   type Outcome,
   type Refusal,
 } from "../domain/outcome.ts";
-import { runtimeError, stopOnOpen } from "../ledger/launch.ts";
+import { failedWith, stopOnOpen } from "../ledger/launch.ts";
 import { derivedOpKey } from "../ledger/op-key.ts";
 import type { ReceiptLog } from "../ledger/receipts.ts";
 import { runBlocked } from "../ledger/run-blocked.ts";
@@ -60,11 +60,6 @@ const Recorded = z.looseObject({
   nextSteps: z.array(z.string()).optional(),
   raw: z.unknown().optional(),
 });
-
-function failedWith(message: string, raw: unknown): string {
-  const error = runtimeError(raw);
-  return error === null ? message : `${message}: ${error}`;
-}
 
 type Gate =
   | { kind: "refused"; refusal: Refusal }

@@ -1,5 +1,6 @@
 import { hostTranscripts } from "../config/host.ts";
 import { dispatch } from "../dispatch/dispatch.ts";
+import type { Run } from "../domain/ledger.ts";
 import type { Refusal, Refused } from "../domain/outcome.ts";
 import { refuse } from "../domain/outcome.ts";
 import type { RetroRunResult } from "../domain/retro.ts";
@@ -24,6 +25,7 @@ export interface RetroRunInput {
   host: string;
   capacity: number | null;
   codeHost: CodeHostPort;
+  caller: string;
   command: string;
   now: () => Date;
 }
@@ -40,6 +42,23 @@ function retried(refusal: Refusal, again: string): Refused {
     again,
     ...refusal.nextSteps.filter((line) => !line.includes("--op-key")),
   ]);
+}
+
+function notCoordinator(run: Run, input: RetroRunInput): Refused {
+  const seen =
+    input.caller === ""
+      ? "POD_COORDINATOR is not set;"
+      : `POD_COORDINATOR is ${input.caller}, and`;
+  const generation = run.owner_generation;
+  return refuse(
+    "not_coordinator",
+    `${seen} Run ${run.run_id}'s coordinator is ${run.coordinator}`,
+    [
+      `if terminal ${run.coordinator} is still open, run ${input.command} there`,
+      `otherwise, from this terminal: export POD_COORDINATOR=$ORCA_TERMINAL_HANDLE && pod takeover story:${run.story_external_id} --generation ${generation}`,
+      `then pod retro run:${run.run_id} --seat ${input.seat} --generation ${generation + 1} --op-key <new>`,
+    ],
+  );
 }
 
 export async function retroRun(
@@ -80,6 +99,7 @@ export async function retroRun(
       `Run ${run.run_id} belongs to host ${run.host}, and this retro runs on ${input.host}`,
       [`run ${input.command} on host ${run.host}`],
     );
+  if (input.caller !== run.coordinator) return notCoordinator(run, input);
   const snapshot = await db.getSnapshot(run.run_id);
   const process =
     snapshot === null

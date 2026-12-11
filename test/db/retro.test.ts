@@ -1,3 +1,6 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   afterAll,
   beforeAll,
@@ -15,6 +18,7 @@ import type { OrcaPort } from "../../src/core/ports/orca.ts";
 import { retroRecord } from "../../src/core/retro/record.ts";
 import { retroRun, type RetroRunInput } from "../../src/core/retro/run.ts";
 import { closeStepKey } from "../../src/core/run/close-record.ts";
+import { takeover } from "../../src/core/run/takeover.ts";
 import { normalizeExpected } from "../../src/core/learning/match.ts";
 import { receiptLog } from "../../src/core/ledger/receipts.ts";
 import {
@@ -35,6 +39,7 @@ import {
   worktreeId,
 } from "./run-fixture.ts";
 import { activeRevision, crewValue, processValue } from "./seed.ts";
+import { runShow, runUse, staleHandle } from "./takeover-fixture.ts";
 
 const hold = ["timeout", "cancel", "unknown"];
 const method = "Read each finding class and quote the transcript line.";
@@ -76,6 +81,7 @@ const now = () => new Date((clock += 1000));
 
 let conn: Connection;
 let specs: string[];
+let froms: (string | undefined)[];
 
 function recording(entries: readonly TempEntry[]) {
   const { orca, log } = replay(conn, entries);
@@ -83,6 +89,7 @@ function recording(entries: readonly TempEntry[]) {
     ...orca,
     taskCreate: (request) => {
       specs.push(request.spec);
+      froms.push(request.from);
       return orca.taskCreate(request);
     },
   };
@@ -143,6 +150,7 @@ async function launchBefore(taskId: string, seat: string, reply: unknown) {
 async function seed(kinds: string[] = ["lead", "tech"]) {
   await clearDb(conn);
   specs = [];
+  froms = [];
   await activeRevision(conn.db, "policy", "default", {
     gates: ["pr"],
     learning: { kinds },
@@ -217,6 +225,7 @@ function runInput(over: Partial<RetroRunInput> = {}): RetroRunInput {
     host: "local",
     capacity: 3,
     codeHost,
+    caller: "session-1",
     command: "pod retro run:run_1 --seat retro-1 --generation 1",
     now,
     ...over,
@@ -458,6 +467,113 @@ describeDb("pod retro", () => {
         ok: true,
         result: { task_id: "task_retro" },
       });
+    });
+
+    test("a caller other than the Run's coordinator is refused not_coordinator, with no Orca call and no operation row", async () => {
+      const before = await conn.sql`select op_key from ledger.operation`;
+      const outcome = await runRetro([], { caller: "term_other" });
+      expect(outcome).toEqual({
+        ok: false,
+        refusal: {
+          code: "not_coordinator",
+          message:
+            "POD_COORDINATOR is term_other, and Run run_1's coordinator is session-1",
+          nextSteps: [
+            "if terminal session-1 is still open, run pod retro run:run_1 --seat retro-1 --generation 1 there",
+            "otherwise, from this terminal: export POD_COORDINATOR=$ORCA_TERMINAL_HANDLE && pod takeover story:S-1 --generation 1",
+            "then pod retro run:run_1 --seat retro-1 --generation 2 --op-key <new>",
+          ],
+        },
+      });
+      expect(await conn.sql`select op_key from ledger.operation`).toEqual(
+        before,
+      );
+    });
+
+    test("an unset POD_COORDINATOR is refused not_coordinator", async () => {
+      const outcome = await runRetro([], { caller: "" });
+      expect(outcome).toMatchObject({
+        ok: false,
+        refusal: {
+          code: "not_coordinator",
+          message:
+            "POD_COORDINATOR is not set; Run run_1's coordinator is session-1",
+        },
+      });
+    });
+
+    test("a failed task-create prints Orca's error code and message, and its replay does too", async () => {
+      const fenced = JSON.stringify({
+        ok: false,
+        error: {
+          code: "consumer_fenced",
+          message: "This caller is not bound to Run run_1",
+        },
+      });
+      const failed = await runRetro([
+        { verb: "task-create", exitCode: 1, stdout: fenced },
+      ]);
+      expect(failed).toEqual({
+        ok: false,
+        refusal: {
+          code: "failed",
+          message:
+            "task-create for step retro failed: consumer_fenced: This caller is not bound to Run run_1",
+          nextSteps: [
+            "pod retro run:run_1 --seat retro-1 --generation 1 --op-key <new>",
+          ],
+        },
+      });
+      expect(await runRetro([])).toMatchObject({
+        ok: false,
+        refusal: {
+          code: "failed",
+          message:
+            "task-create for step retro failed before: consumer_fenced: This caller is not bound to Run run_1",
+        },
+      });
+    });
+
+    test("a takeover of a done Run whose old coordinator is stale leaves the Run done, and the retro sends task-create from the new coordinator", async () => {
+      const old = "term_gone";
+      await conn.sql`update ledger.run set coordinator = ${old}`;
+      const closes = await events(conn, "close");
+      const { orca, log } = replay(conn, [
+        runShow(null),
+        staleHandle(old),
+        runUse("term_new"),
+      ]);
+      const views = mkdtempSync(join(tmpdir(), "pod-retro-takeover-"));
+      const taken = await takeover(conn.db, orca, log, {
+        story: "S-1",
+        provider: "linear",
+        generation: 1,
+        coordinator: "term_new",
+        opKey: null,
+        viewPath: (runId, generation) =>
+          join(views, `${runId}-${generation}.html`),
+        host: "local",
+        command: (opKey) => `pod takeover story:S-1 --op-key ${opKey}`,
+        now,
+      });
+      orca.assertDone();
+      expect(taken).toMatchObject({ ok: true });
+      expect(await conn.db.getRun("run_1")).toMatchObject({
+        state: "done",
+        owner_generation: 2,
+        coordinator: "term_new",
+      });
+      expect(await events(conn, "close")).toEqual(closes);
+      const retro = await runRetro(retroLaunch, {
+        caller: "term_new",
+        generation: 2,
+        attempt: "2",
+      });
+      expect(retro).toMatchObject({
+        ok: true,
+        result: { state: "dispatched", dispatch_id: "ctx_retro" },
+      });
+      expect(froms).toEqual(["term_new"]);
     });
 
     test("an unknown task-create returns launch_unknown and keeps the Run done", async () => {
