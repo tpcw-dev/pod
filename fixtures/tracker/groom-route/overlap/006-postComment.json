@@ -1,0 +1,14 @@
+{
+  "method": "postComment",
+  "match": {
+    "operation": "PostComment",
+    "variables": {
+      "issueId": "TRK-14",
+      "bodyHash": "66663ed4fc8a533eec68acb7382202f69303895d8b041c9afa6f338016590bf4"
+    }
+  },
+  "status": 200,
+  "body": "{\"data\":{\"commentCreate\":{\"success\":true,\"comment\":{\"id\":\"00000000-0000-4000-8000-000000000020\",\"body\":\"pod: groom proposal\\nStage: impl\\nPoints: 3\\nSize: m\\nKickoff: impl-medium@1\\nReason: one design choice\\nGates:\\n| Gate | Type | Gatekeeper | Status |\\n| -- | -- | -- | -- |\\n| review | AQA | reviewer-seat | pending |\\nProved: 1 caller, 0 fakes, 0 asserting tests, 1/1 check fails today, origin/main abc1234 2026-11-20\\noverlap: story:OTHER-1 scripts/a.py (run run_other)\\noverlap: story:OTHER-1 scripts/x.pyc (run run_other)\",\"editedAt\":null,\"user\":{\"id\":\"00000000-0000-4000-8000-000000000014\"}}}}}",
+  "error": null,
+  "recordedAt": "2026-11-20T18:00:05.000Z"
+}

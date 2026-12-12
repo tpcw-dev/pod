@@ -152,6 +152,7 @@ const placement: Record<EventType, Place> = {
   retry: under("Launched"),
   close: under("Closed"),
   groom_proved: under("Groomed"),
+  groom_adjusted: under("Groomed"),
   decision: under("Decided"),
   self_decision: under("Decided"),
   ruling: under("Decided"),

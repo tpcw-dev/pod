@@ -1,9 +1,6 @@
-import type { ZodType } from "zod";
 import {
   OrcaVersionUnsupported,
   supportedOrcaRange,
-  type Receipt,
-  type ReceiptRecord,
 } from "../../core/ports/orca.ts";
 
 function parts(version: string): [number, number, number] | null {
@@ -39,29 +36,4 @@ export function checkVersion(
   return version;
 }
 
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    return null;
-  }
-}
-
-export function receiptOf<T>(
-  record: ReceiptRecord,
-  schema: ZodType<T>,
-): Receipt<T> {
-  const raw = parseJson(record.stdout);
-  let result: T | null = null;
-  if (raw !== null && typeof raw === "object" && "result" in raw) {
-    const parsed = schema.safeParse(raw.result);
-    if (parsed.success) result = parsed.data;
-  }
-  return {
-    verb: record.verb,
-    exitCode: record.exitCode,
-    result,
-    raw: raw !== null && typeof raw === "object" ? raw : null,
-    orcaVersion: record.orcaVersion,
-  };
-}
+export { receiptOf } from "../../core/ports/orca.ts";

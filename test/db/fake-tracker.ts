@@ -16,6 +16,8 @@ export interface FakeTracker extends TrackerPort {
   dropPost: boolean;
   postLands: boolean;
   failRead: boolean;
+  failStatus: boolean;
+  statuses: string[];
   listings: Record<string, ListedStory[]>;
   failList: string[];
 }
@@ -49,6 +51,9 @@ export function trackerStory(over: Partial<TrackerStory> = {}): TrackerStory {
     kickoffText: null,
     status: "Backlog",
     statusType: "backlog",
+    description: null,
+    parent: null,
+    changedBy: { estimate: null, description: null },
     ...over,
   };
 }
@@ -78,6 +83,8 @@ export function fakeTracker(story: TrackerStory = trackerStory()): FakeTracker {
     dropPost: false,
     postLands: true,
     failRead: false,
+    failStatus: false,
+    statuses: [],
     listings: {},
     failList: [],
     listStories(query) {
@@ -134,7 +141,7 @@ export function fakeTracker(story: TrackerStory = trackerStory()): FakeTracker {
     },
     setStatus(req) {
       fake.calls.push("setStatus");
-      if (fake.failRead)
+      if (fake.failRead || fake.failStatus)
         return Promise.resolve(
           receipt<{ story: TrackerStory }>("setStatus", null, "timeout"),
         );
@@ -143,6 +150,7 @@ export function fakeTracker(story: TrackerStory = trackerStory()): FakeTracker {
           receipt("setStatus", { story: fake.story }, "canceled_by_human"),
         );
       fake.calls.push("setStatus:mutation");
+      fake.statuses.push(req.status);
       fake.story = { ...fake.story, status: req.status, statusType: "started" };
       return Promise.resolve(receipt("setStatus", { story: fake.story }));
     },

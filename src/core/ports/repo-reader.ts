@@ -30,4 +30,10 @@ export interface RepoReader {
     command: string,
     timeoutMs: number,
   ): Promise<CheckRun>;
+  /** The paths `git diff --name-only base...head` lists, or null when head is not in the repo or git fails. */
+  changedFiles(
+    repo: string,
+    base: string,
+    head: string,
+  ): Promise<string[] | null>;
 }

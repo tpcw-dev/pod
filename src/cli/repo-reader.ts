@@ -63,6 +63,11 @@ function stateOf(
 }
 
 export const realRepoReader: RepoReader = {
+  changedFiles(repo, base, head) {
+    const result = git(repo, "diff", "--name-only", `${base}...${head}`);
+    if (result.status !== 0) return Promise.resolve(null);
+    return Promise.resolve(result.stdout.split("\n").filter((path) => path !== ""));
+  },
   resolve(repo, ref) {
     const result = git(repo, "rev-parse", "--verify", "-q", `${ref}^{commit}`);
     return Promise.resolve(result.status === 0 ? result.stdout.trim() : null);

@@ -37,6 +37,7 @@ import { settleRun } from "../process/settle.ts";
 import type { TrackerPort } from "../ports/tracker.ts";
 import { drainOutbox } from "../tracker/outbox.ts";
 import { syncStory } from "../tracker/sync.ts";
+import { checkAdjustment, groomSnap } from "./groom-adjusted.ts";
 import { recordDelegatedHqa, voidEditedReceipts } from "../gate/hqa.ts";
 import {
   readStoryComments,
@@ -384,6 +385,7 @@ async function trackerLines(
   generation: number,
   input: { host: string; now: () => Date },
 ): Promise<string[]> {
+  const snap = await groomSnap(db, run);
   const synced = await syncStory(db, tracker, log, {
     run,
     generation,
@@ -391,6 +393,16 @@ async function trackerLines(
     now: input.now,
   });
   const lines: string[] = [];
+  if (synced.story !== null)
+    lines.push(
+      ...(await checkAdjustment(db, synced.story, {
+        run,
+        generation,
+        host: input.host,
+        now: input.now,
+        snap,
+      })),
+    );
   if (synced.error !== null)
     lines.push(
       `tracker read of story:${run.story_external_id} failed: ${synced.error}; run pod check again`,

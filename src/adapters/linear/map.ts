@@ -5,6 +5,7 @@ import type {
   CommentRef,
   ListedStory,
   StoryRef,
+  TrackerChange,
   TrackerComment,
   TrackerStory,
 } from "../../core/ports/tracker.ts";
@@ -68,6 +69,20 @@ export const LinearIssue = z.looseObject({
       ),
     }),
   }),
+  parent: z.looseObject({ identifier: z.string().min(1) }).nullish(),
+  history: z
+    .looseObject({
+      nodes: z.array(
+        z.looseObject({
+          createdAt: z.string(),
+          actor: z.looseObject({ id: z.string() }).nullish(),
+          fromEstimate: z.number().nullish(),
+          toEstimate: z.number().nullish(),
+          updatedDescription: z.boolean().nullish(),
+        }),
+      ),
+    })
+    .nullish(),
 });
 export type LinearIssue = z.infer<typeof LinearIssue>;
 
@@ -144,6 +159,18 @@ export const LinearComment = z.looseObject({
 });
 export type LinearComment = z.infer<typeof LinearComment>;
 
+type HistoryNode = NonNullable<LinearIssue["history"]>["nodes"][number];
+
+function changeOf(
+  issue: LinearIssue,
+  pick: (node: HistoryNode) => boolean,
+): TrackerChange | null {
+  const node = (issue.history?.nodes ?? []).find(pick);
+  return node === undefined
+    ? null
+    : { actor: node.actor?.id ?? null, at: node.createdAt };
+}
+
 export function storyOf(
   provider: string,
   issue: LinearIssue,
@@ -160,6 +187,20 @@ export function storyOf(
     kickoffText: kickoffLineOf(description),
     status: issue.state.name,
     statusType: issue.state.type,
+    description,
+    parent:
+      issue.parent === null || issue.parent === undefined
+        ? null
+        : { provider, external_id: issue.parent.identifier },
+    changedBy: {
+      estimate: changeOf(
+        issue,
+        (node) =>
+          (node.toEstimate ?? null) !== null ||
+          (node.fromEstimate ?? null) !== null,
+      ),
+      description: changeOf(issue, (node) => node.updatedDescription === true),
+    },
   };
 }
 
