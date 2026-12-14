@@ -145,6 +145,22 @@ function tick(event: Event): Entry[] {
   return [...stepLines(parsed.data.steps), ...refused];
 }
 
+function outboxRetry(event: Event): Entry[] {
+  const fields = record(event.payload);
+  if (fields === null) return unreadable(event);
+  const suffix = (["outbox_id", "actor"] as const)
+    .flatMap((field) => {
+      const value = fields[field];
+      return typeof value === "string" || typeof value === "number"
+        ? [`${field}=${value}`]
+        : [];
+    })
+    .join(" ");
+  const room = Math.max(0, LINE_LIMIT - suffix.length - 1);
+  const prefix = described(event, fields).slice(0, room);
+  return [["Decided", cut(`${prefix} ${suffix}`)]];
+}
+
 const quiet: Place = () => [];
 
 const placement: Record<EventType, Place> = {
@@ -182,6 +198,7 @@ const placement: Record<EventType, Place> = {
   digest: quiet,
   trigger: quiet,
   standup: quiet,
+  outbox_retry: outboxRetry,
 };
 
 function hostOf(event: Event): string {

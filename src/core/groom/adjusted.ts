@@ -11,7 +11,11 @@ import { derivedOpKey } from "../ledger/op-key.ts";
 import type { ReceiptLog } from "../ledger/receipts.ts";
 import type { Db, Repo } from "../ports/db.ts";
 import type { StoryRef, TrackerPort, TrackerStory } from "../ports/tracker.ts";
-import { drainOutbox, type DrainInput } from "../tracker/outbox.ts";
+import {
+  drainOutbox,
+  parkedRemedy,
+  type DrainInput,
+} from "../tracker/outbox.ts";
 import { groomStatus } from "../tracker/statuses.ts";
 import { gateRows, sameRows } from "./gates.ts";
 
@@ -222,10 +226,12 @@ export async function readAdjustment(
 }
 
 export interface OpenCrossing {
+  id: number;
   op_key: string;
   error: string;
   before: number | null;
   after: number | null;
+  last_error: string | null;
 }
 
 function settled(row: OutboxRow): boolean {
@@ -236,11 +242,13 @@ function openOf(event: Event, row: OutboxRow): OpenCrossing | null {
   const parsed = Adjusted.safeParse(event.payload);
   if (!parsed.success || event.op_key === null) return null;
   return {
+    id: row.id,
     op_key: event.op_key,
     error:
       row.tries >= OUTBOX_MAX_TRIES ? "parked" : (row.last_error ?? "pending"),
     before: parsed.data.before.points,
     after: parsed.data.after.points,
+    last_error: row.last_error,
   };
 }
 
@@ -322,9 +330,13 @@ export function crossMessage(
   const moved = `story:${story} points moved from ${before ?? "-"} to ${after ?? "-"}, across a groom tier`;
   if (open.length === 0) return `${moved}; ${settledTail}`;
   const errors = open.map((row) => row.error).join(", ");
-  const parked = open.some((row) => row.error === "parked")
-    ? "; fix the cause, then reset its tries"
-    : "";
+  const parked = open
+    .filter((row) => row.error === "parked")
+    .map(
+      (row) =>
+        `; tracker outbox row ${row.id}: ${parkedRemedy(row.id, row.last_error)}`,
+    )
+    .join("");
   return `${moved}; the move back to ${groomStatus} is not confirmed by the tracker: ${errors}${parked}`;
 }
 

@@ -28,6 +28,7 @@ const sideEffectVerbs = [
   "digest post",
   "digest decide",
   "digest assign",
+  "outbox retry",
   "deploy record",
   "run close",
   "retro",
@@ -88,6 +89,7 @@ const extraVerbs = [
   { story: "S21c", name: "digest decide", sideEffect: "ledger" },
   { story: "S21c", name: "digest queue", sideEffect: "none" },
   { story: "S21c", name: "digest assign", sideEffect: "ledger" },
+  { story: "TPC-1882", name: "outbox retry", sideEffect: "ledger" },
   { story: "TPC-1482", name: "config list", sideEffect: "none" },
   { story: "TPC-1644", name: "config id", sideEffect: "none" },
   { story: "TPC-1518", name: "usage record", sideEffect: "ledger" },
@@ -191,7 +193,7 @@ test("the tick row names --agenda meta and --slot", () => {
 test("the contract copies the bypass paragraphs", () => {
   const spec = readFileSync("docs/tech-spec.md", "utf8").split("\n");
   const contract = readFileSync("docs/contract.md", "utf8").split("\n");
-  for (const lineNumber of [948, 950, 952]) {
+  for (const lineNumber of [950, 952, 954]) {
     const line = spec[lineNumber - 1];
     expect(line?.length).toBeGreaterThan(0);
     expect(contract).toContain(line);

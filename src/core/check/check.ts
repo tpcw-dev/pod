@@ -35,7 +35,7 @@ import { followReworks } from "../process/follow-rework.ts";
 import { recordDelivery } from "../process/project.ts";
 import { settleRun } from "../process/settle.ts";
 import type { TrackerPort } from "../ports/tracker.ts";
-import { drainOutbox } from "../tracker/outbox.ts";
+import { drainOutbox, parkedLine } from "../tracker/outbox.ts";
 import { syncStory } from "../tracker/sync.ts";
 import { checkAdjustment, groomSnap } from "./groom-adjusted.ts";
 import { recordDelegatedHqa, voidEditedReceipts } from "../gate/hqa.ts";
@@ -191,10 +191,7 @@ async function runPass(
           tracked.push(
             `tracker outbox row ${failed.id} failed: ${failed.error}; run pod check again`,
           );
-      for (const row of parked)
-        tracked.push(
-          `tracker outbox row ${row.id} parked after ${row.tries} tries: ${row.last_error ?? "no error recorded"}; fix the cause, then reset its tries`,
-        );
+      for (const row of parked) tracked.push(parkedLine(row));
       await syncVerdictReceipts(db, run.run_id);
       const voids = await voidEditedReceipts(db, tracker, log, {
         run: run.run_id,

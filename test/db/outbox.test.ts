@@ -290,4 +290,167 @@ describeDb("tracker outbox drain", () => {
     });
     expect(await conn.db.listOutboxParked()).toEqual([]);
   });
+
+  async function park(id: number, error = "readback_failed") {
+    for (let pass = 1; pass <= OUTBOX_MAX_TRIES; pass += 1)
+      await conn.db.failOutbox(id, error);
+    expect(await row(id)).toEqual({
+      tries: OUTBOX_MAX_TRIES,
+      last_error: error,
+      acked: false,
+    });
+  }
+
+  const retry = (...args: string[]) =>
+    runCli(["outbox", "retry", ...args], { POD_SEAT: "developer" });
+
+  async function retryEvents() {
+    return conn.sql<
+      { run_id: string | null; op_key: string; payload: unknown }[]
+    >`select run_id, op_key, payload from ledger.event where type = 'outbox_retry' order by id`;
+  }
+
+  async function snapshot(id: number) {
+    const [found] = await conn.sql<
+      {
+        tries: number;
+        last_error: string | null;
+        acked_at: Date | null;
+        payload: unknown;
+        op_key: string;
+      }[]
+    >`select tries, last_error, acked_at, payload, op_key from ledger.outbox where id = ${id}`;
+    return found;
+  }
+
+  test("a parked comment row reset by outbox retry keeps its error and payload, records who reset it, and posts once on the next drain", async () => {
+    const id = await enqueueComment("parked on a rate limit");
+    const fake = fakeTracker();
+    fake.failReadbacks = [1, 2, 3, 4, 5];
+    for (let pass = 1; pass <= OUTBOX_MAX_TRIES; pass += 1)
+      expect(await drain(fake)).toEqual({
+        acked: [],
+        failed: [{ id, error: "readback_failed" }],
+      });
+    const before = await snapshot(id);
+    const reset = retry(String(id));
+    expect(reset.status).toBe(0);
+    expect(reset.json.result).toMatchObject({
+      outbox_id: id,
+      op_key: before?.op_key,
+      story: "story:S-1",
+      run_id: "run_1",
+      tries: OUTBOX_MAX_TRIES,
+      last_error: "readback_failed",
+    });
+    expect(await snapshot(id)).toEqual({ ...before, tries: 0 });
+    expect(await retryEvents()).toEqual([
+      {
+        run_id: "run_1",
+        op_key: before?.op_key,
+        payload: {
+          outbox_id: id,
+          story: "story:S-1",
+          key: before?.op_key,
+          tries: OUTBOX_MAX_TRIES,
+          reason: "readback_failed",
+          actor: "seat:developer",
+        },
+      },
+    ]);
+    fake.calls.length = 0;
+    expect(await drain(fake)).toEqual({ acked: [id], failed: [] });
+    expect(fake.calls).toEqual(["readback", "postComment", "readback"]);
+    expect(fake.comments.map((comment) => comment.body)).toEqual([
+      "parked on a rate limit",
+    ]);
+  });
+
+  test("a reset comment row whose comment is already on the ticket is acked with no second post", async () => {
+    const id = await enqueueComment("landed before the limit");
+    const fake = fakeTracker();
+    fake.failReadbacks = [2, 3, 4, 5, 6];
+    expect(await drain(fake)).toEqual({
+      acked: [],
+      failed: [{ id, error: "readback_failed" }],
+    });
+    for (let pass = 2; pass <= OUTBOX_MAX_TRIES; pass += 1)
+      expect(await drain(fake)).toEqual({
+        acked: [],
+        failed: [{ id, error: "readback_failed" }],
+      });
+    expect(fake.comments).toHaveLength(1);
+    expect(retry(String(id)).status).toBe(0);
+    fake.calls.length = 0;
+    expect(await drain(fake)).toEqual({ acked: [id], failed: [] });
+    expect(fake.calls).toEqual(["readback"]);
+    expect(fake.comments).toHaveLength(1);
+  });
+
+  test.each([
+    {
+      name: "a missing row",
+      setup: async () => 999_999,
+      code: "outbox_not_found",
+      message: (id: number) => `tracker outbox row ${id} does not exist`,
+    },
+    {
+      name: "an acked row",
+      setup: async () => {
+        const id = await enqueueComment("acked");
+        await park(id);
+        await conn.db.ackOutbox(id, null);
+        return id;
+      },
+      code: "outbox_not_parked",
+      message: (id: number) =>
+        new RegExp(
+          `^tracker outbox row ${id} is acked at .+; there is nothing to retry$`,
+        ),
+    },
+    {
+      name: "a row that is not parked",
+      setup: async () => {
+        const id = await enqueueComment("two tries");
+        await conn.db.failOutbox(id, "timeout");
+        await conn.db.failOutbox(id, "timeout");
+        return id;
+      },
+      code: "outbox_not_parked",
+      message: (id: number) =>
+        `tracker outbox row ${id} is not parked: 2 of ${OUTBOX_MAX_TRIES} tries, last error timeout; the next drain retries it`,
+    },
+    {
+      name: "a payload_invalid row",
+      setup: async () => {
+        const id = await enqueueComment("bad payload");
+        await conn.db.failOutbox(id, "payload_invalid", { park: true });
+        return id;
+      },
+      code: "outbox_not_parked",
+      message: (id: number) =>
+        `tracker outbox row ${id} is parked on payload_invalid; a retry cannot fix its payload`,
+    },
+  ])(
+    "outbox retry refuses $name and writes nothing",
+    async ({ setup, code, message }) => {
+      const id = await setup();
+      const before = await snapshot(id);
+      const result = retry(String(id));
+      expect(result.status).toBe(3);
+      expect(result.json.error?.code).toBe(code);
+      const expected = message(id);
+      if (typeof expected === "string")
+        expect(result.json.error?.message).toBe(expected);
+      else expect(result.json.error?.message).toMatch(expected);
+      expect(await snapshot(id)).toEqual(before);
+      expect(await retryEvents()).toEqual([]);
+    },
+  );
+
+  test("outbox retry with no id or a non-numeric id is usage", () => {
+    expect(retry().status).toBe(2);
+    expect(retry("abc").status).toBe(2);
+    expect(retry("0").status).toBe(2);
+  });
 });

@@ -93,6 +93,7 @@ test("help lists the verbs sorted by name", () => {
     "learning import",
     "learning query",
     "log",
+    "outbox retry",
     "plan",
     "plan hold",
     "plan order",

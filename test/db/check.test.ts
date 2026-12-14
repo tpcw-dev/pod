@@ -1267,7 +1267,7 @@ describeDb("pod check and Gate receipts", () => {
     });
     await conn.db.failOutbox(id, "status_unknown", { park: true });
     const outcome = await quietCheck();
-    const parked = `tracker outbox row ${id} parked after ${OUTBOX_MAX_TRIES} tries: status_unknown; fix the cause, then reset its tries`;
+    const parked = `tracker outbox row ${id} parked after ${OUTBOX_MAX_TRIES} tries: status_unknown; fix the cause, then run pod outbox retry ${id}`;
     expect(
       outcome.ok &&
         outcome.result.nextSteps.filter((line) => line.includes(`row ${id} `)),
@@ -1275,6 +1275,35 @@ describeDb("pod check and Gate receipts", () => {
     expect(tracker.calls).not.toContain("setStatus");
     expect(tracker.calls).not.toContain("readback");
     expect(tracker.calls).not.toContain("postComment");
+  });
+
+  test("a payload_invalid parked row is named without the retry verb", async () => {
+    await gatedRun(conn, { gates: { pr: { keeper: "rev-1", type: "AQA" } } });
+    tracker = fakeTracker();
+    await conn.db.insertOperation({
+      op_key: "comment-invalid",
+      intent: "verdict",
+      owner_generation: 1,
+      at: new Date(),
+    });
+    const { id } = await conn.db.enqueueOutbox({
+      op_key: "comment-invalid",
+      target: "tracker",
+      payload: {
+        kind: "comment",
+        story: { provider: "linear", external_id: "S-1" },
+        body: "x",
+        hash: "0".repeat(64),
+      },
+    });
+    await conn.db.failOutbox(id, "payload_invalid", { park: true });
+    const outcome = await quietCheck();
+    expect(
+      outcome.ok &&
+        outcome.result.nextSteps.filter((line) => line.includes(`row ${id} `)),
+    ).toEqual([
+      `tracker outbox row ${id} parked after ${OUTBOX_MAX_TRIES} tries: payload_invalid; a retry cannot fix its payload`,
+    ]);
   });
 
   test("an edited keeper comment voids its receipt once and holds the Run, leaving the done Task", async () => {
