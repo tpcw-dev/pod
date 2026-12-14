@@ -13,7 +13,9 @@ import {
 import type { Connection } from "../../src/adapters/postgres/connection.ts";
 import type { Json } from "../../src/core/domain/json.ts";
 import type { Event, NewEvent } from "../../src/core/domain/ledger.ts";
+import { LogOutput, logJson, renderLog } from "../../src/cli/log-verbs.ts";
 import { groupLog, logHeadings } from "../../src/core/operate/log.ts";
+import { closeStepKey } from "../../src/core/run/close-record.ts";
 import { envelope, storeRevision } from "./fixtures.ts";
 import {
   clearDb,
@@ -341,6 +343,61 @@ describe("groupLog", () => {
         group.lines.map((line) => `${group.heading}: ${line.text}`),
       ),
     ).toEqual(["Decided: reply run run-1"]);
+  });
+
+  const outboxRetry = (key: string): Event => ({
+    ...row(
+      "outbox_retry",
+      "2026-11-15T12:00:00.000Z",
+      {
+        outbox_id: 285,
+        story: "TPC-1855",
+        key,
+        tries: 5,
+        reason: "readback_failed",
+        actor: "seat:TPC-1882/coordinator",
+      },
+      { run_id: "run_28129de89d2d", op_key: key },
+    ),
+    id: 99,
+  });
+  const retrySuffix = "outbox_id=285 actor=seat:TPC-1882/coordinator";
+
+  test("an outbox retry on a close key keeps outbox_id and actor whole at the end of its 160-character line", () => {
+    const key = closeStepKey("run_28129de89d2d", "comment");
+    const described = `outbox_retry run run_28129de89d2d story=TPC-1855 key=${key} reason=readback_failed`;
+    const expected = `${described.slice(0, 160 - retrySuffix.length - 1)} ${retrySuffix}`;
+    const groups = groupLog([outboxRetry(key)], "local");
+    const [line] = groups.flatMap((group) => group.lines);
+    expect(
+      groups.flatMap((group) =>
+        group.lines.map((entry) => `${group.heading}: ${entry.text}`),
+      ),
+    ).toEqual([`Decided: ${expected}`]);
+    expect(line?.text).toHaveLength(160);
+    const rendered = renderLog(
+      LogOutput.parse({
+        ...logJson({
+          host: "local",
+          day: "2026-11-15",
+          time_zone: zone,
+          since: new Date("2026-11-15T08:00:00.000Z"),
+          until: new Date("2026-11-16T08:00:00.000Z"),
+          headings: groups,
+        }),
+      }),
+    );
+    expect(rendered).toContain(`#99 ${expected}`);
+    expect(rendered).toContain(retrySuffix);
+  });
+
+  test("an outbox retry with a short key prints its whole description and the suffix uncut", () => {
+    const [line] = groupLog([outboxRetry("verdict-1")], "local").flatMap(
+      (group) => group.lines,
+    );
+    expect(line?.text).toBe(
+      `outbox_retry run run_28129de89d2d story=TPC-1855 key=verdict-1 reason=readback_failed ${retrySuffix}`,
+    );
   });
 });
 

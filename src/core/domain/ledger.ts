@@ -37,6 +37,7 @@ export const eventTypes = [
   "reply",
   "groom_proved",
   "groom_adjusted",
+  "outbox_retry",
 ] as const;
 export const EventType = z.enum(eventTypes);
 export type EventType = z.infer<typeof EventType>;

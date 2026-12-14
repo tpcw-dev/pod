@@ -40,6 +40,7 @@ import {
   commentPayload,
   drainOutbox,
   OUTBOX_MAX_TRIES,
+  parkedLine,
 } from "../tracker/outbox.ts";
 import {
   keptLines,
@@ -635,11 +636,7 @@ async function confirmTracker(
     "tracker_unconfirmed",
     `the tracker has not confirmed outbox row ${row.id} of the close step ${name}: ${row.last_error ?? "not drained yet"}`,
     [
-      ...(parked
-        ? [
-            `tracker outbox row ${row.id} parked after ${row.tries} tries: ${row.last_error ?? "no error recorded"}; fix the cause, then reset its tries`,
-          ]
-        : []),
+      ...(parked ? [parkedLine(row)] : []),
       `pod run close ${story} --generation ${input.generation} with the same FILE`,
     ],
   );

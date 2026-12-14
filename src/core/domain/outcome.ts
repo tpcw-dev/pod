@@ -43,6 +43,8 @@ export const RefusalCode = z.enum([
   "ruling_exists",
   "not_held",
   "not_marked",
+  "outbox_not_found",
+  "outbox_not_parked",
   "tracker_partial",
   "revision_conflict",
   "config_missing",

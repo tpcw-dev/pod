@@ -13,6 +13,16 @@ import { cancelRun } from "./sync.ts";
 
 export { OUTBOX_MAX_TRIES } from "../domain/ledger.ts";
 
+export function parkedRemedy(id: number, lastError: string | null): string {
+  return lastError === "payload_invalid"
+    ? "a retry cannot fix its payload"
+    : `fix the cause, then run pod outbox retry ${id}`;
+}
+
+export function parkedLine(row: OutboxRow): string {
+  return `tracker outbox row ${row.id} parked after ${row.tries} tries: ${row.last_error ?? "no error recorded"}; ${parkedRemedy(row.id, row.last_error)}`;
+}
+
 export function bodyHash(body: string): string {
   return createHash("sha256").update(body, "utf8").digest("hex");
 }

@@ -95,6 +95,8 @@ export interface Repo {
   ackOutbox(id: number, readback: Json): Promise<void>;
   failOutbox(id: number, error: string, opts?: { park: true }): Promise<void>;
   outboxByOpKey(opKey: string): Promise<OutboxRow | null>;
+  lockOutbox(id: number): Promise<OutboxRow | null>;
+  resetOutboxTries(id: number): Promise<void>;
   insertGateReceipt(row: NewGateReceipt): Promise<GateReceipt>;
   listGateReceipts(runId: string): Promise<GateReceipt[]>;
   setGateReceiptSync(id: number, state: SyncState): Promise<void>;

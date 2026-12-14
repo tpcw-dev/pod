@@ -74,6 +74,11 @@ import {
   opKeyMeta,
 } from "./digest-verbs.ts";
 import {
+  OutboxRetryInput,
+  OutboxRetryOutput,
+  outboxRetryVerb,
+} from "./outbox-verbs.ts";
+import {
   LearningAddInput,
   LearningAddOutput,
   LearningQueryInput,
@@ -882,5 +887,16 @@ export const verbs: readonly VerbRow<unknown, unknown>[] = [
     sideEffect: "ledger",
     cancelBy: ["nobody"],
     evidenceRequired: ["an adopted learning id and a `story:<id>`"],
+  }),
+  row({
+    name: "outbox retry",
+    input: OutboxRetryInput,
+    output: OutboxRetryOutput,
+    handler: outboxRetryVerb,
+    sideEffect: "ledger",
+    cancelBy: ["nobody"],
+    evidenceRequired: [
+      "an unacked tracker outbox row parked at the try cap whose last_error is not payload_invalid",
+    ],
   }),
 ];

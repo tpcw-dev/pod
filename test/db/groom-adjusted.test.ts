@@ -403,18 +403,35 @@ describeDb("groom adjustments", () => {
   test("a parked crossing row keeps the groom refusing and names the parked row", async () => {
     expect((await groom()).ok).toBe(true);
     await crossTo3();
-    await conn.sql`
+    const [parked] = await conn.sql<{ id: number }[]>`
       update ledger.outbox set tries = ${OUTBOX_MAX_TRIES}, last_error = 'timeout'
-      where payload->>'status' = 'Pending-groom'`;
+      where payload->>'status' = 'Pending-groom' returning id`;
+    const parkedId = parked?.id;
     expect(await groom({ points: 3 })).toMatchObject({
       ok: false,
       refusal: {
         code: "needs_groom",
-        message:
-          "story:S-1 points moved from 2 to 3, across a groom tier; the move back to Pending-groom is not confirmed by the tracker: parked; fix the cause, then reset its tries",
+        message: `story:S-1 points moved from 2 to 3, across a groom tier; the move back to Pending-groom is not confirmed by the tracker: parked; tracker outbox row ${parkedId}: fix the cause, then run pod outbox retry ${parkedId}`,
       },
     });
     expect(tracker.statuses).toEqual(["Todo"]);
+  });
+
+  test("a crossing row parked on payload_invalid is named without the retry verb", async () => {
+    expect((await groom()).ok).toBe(true);
+    await crossTo3();
+    const [parked] = await conn.sql<{ id: number }[]>`
+      update ledger.outbox set tries = ${OUTBOX_MAX_TRIES}, last_error = 'payload_invalid'
+      where payload->>'status' = 'Pending-groom' returning id`;
+    const outcome = await groom({ points: 3 });
+    expect(outcome).toMatchObject({
+      ok: false,
+      refusal: {
+        code: "needs_groom",
+        message: `story:S-1 points moved from 2 to 3, across a groom tier; the move back to Pending-groom is not confirmed by the tracker: parked; tracker outbox row ${parked?.id}: a retry cannot fix its payload`,
+      },
+    });
+    expect(JSON.stringify(outcome)).not.toContain("pod outbox retry");
   });
 
   test("a tier cross recorded while the groom runs its checks makes the groom refuse with nothing written", async () => {

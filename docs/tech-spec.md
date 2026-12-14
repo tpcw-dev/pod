@@ -753,6 +753,8 @@ Identifiers and flags come from argv. A body comes from a file path or stdin, as
 | `needs_groom` | 3 | `pod groom` or `pod run create` finds a tier-crossing adjustment not yet regroomed, a crossing `Pending-groom` row the tracker has not acked, or a Story changed while the call ran | `pod groom story:<id>` |
 | `not_held` | 3 | `pod plan release KEY` names a key with no hold in force on the host | `pod plan --host H` to list the holds in force |
 | `not_marked` | 3 | `pod plan reset-used HARNESS` names a harness with no reset-available mark in force on the host | `pod plan --host H` to list the marks under `resets` |
+| `outbox_not_found` | 3 | `pod outbox retry <id>` names no tracker outbox row | `pod check` names each parked row by id |
+| `outbox_not_parked` | 3 | `pod outbox retry <id>` names a row that is acked, below the try cap, or parked on payload_invalid | `pod check` for a row below the cap; a payload_invalid row needs a new row |
 | `tracker_partial` | 4 | `pod plan --publish` while a seated project's tracker or roadmap read is incomplete | `pod plan --host H` to see the `partial` rows |
 | `release_refused` | 3 | the Dispatch is not settled and no retain reason is given, or another host owns the terminal | `pod check`, and `--retain --reason` |
 | `owner_generation_stale` | 3 | the caller's generation is lower than `ledger.run.owner_generation` | `pod takeover story:<id>` if this session should own the Run |

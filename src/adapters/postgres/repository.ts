@@ -695,6 +695,22 @@ function makeRepo(x: Executor): Repo {
       return row === undefined ? null : toOutbox(row);
     },
 
+    async lockOutbox(id) {
+      const [row] = await x
+        .select()
+        .from(outbox)
+        .where(eq(outbox.id, id))
+        .for("update");
+      return row === undefined ? null : toOutbox(row);
+    },
+
+    async resetOutboxTries(id) {
+      await x
+        .update(outbox)
+        .set({ tries: 0 })
+        .where(and(eq(outbox.id, id), isNull(outbox.ackedAt)));
+    },
+
     async insertGateReceipt(row: NewGateReceipt) {
       const [inserted] = await x
         .insert(gateReceipt)

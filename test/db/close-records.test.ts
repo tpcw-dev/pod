@@ -12,11 +12,12 @@ import type { OrcaPort } from "../../src/core/ports/orca.ts";
 import type { TrackerPort } from "../../src/core/ports/tracker.ts";
 import { closeRun, type CloseInput } from "../../src/core/run/close.ts";
 import { closeStepKey } from "../../src/core/run/close-record.ts";
+import { OUTBOX_MAX_TRIES } from "../../src/core/tracker/outbox.ts";
 import { buildState } from "../../src/core/state/view.ts";
 import { noCalls } from "../orca/temp-fixtures.ts";
 import { fakeGit } from "./close-ports.ts";
 import { fakeTracker, type FakeTracker } from "./fake-tracker.ts";
-import { clearDb, describeDb, openDb, resetDb } from "./helpers.ts";
+import { clearDb, describeDb, openDb, resetDb, runCli } from "./helpers.ts";
 import { createRun, events } from "./run-fixture.ts";
 import { activeRevision, crewValue, processValue } from "./seed.ts";
 
@@ -290,6 +291,38 @@ describeDb("pod run close records", () => {
       ok: true,
       result: { already_closed: true },
     });
+    expect(tracker.comments).toHaveLength(1);
+  });
+
+  test("a parked closing comment row names pod outbox retry, and after the retry the same close finishes with one post", async () => {
+    tracker.failReadbacks = [2];
+    expect(await close(reportOf(records))).toMatchObject({
+      ok: false,
+      refusal: { code: "tracker_unconfirmed" },
+    });
+    const key = closeStepKey("run_1", "comment");
+    const row = await conn.db.outboxByOpKey(key);
+    if (row === null) throw new Error("no closing comment row");
+    for (let pass = row.tries; pass < OUTBOX_MAX_TRIES; pass += 1)
+      await conn.db.failOutbox(row.id, "readback_failed");
+    const parked = await close(reportOf(records));
+    expect(parked).toMatchObject({
+      ok: false,
+      refusal: { code: "tracker_unconfirmed" },
+    });
+    expect(!parked.ok && parked.refusal.nextSteps).toContain(
+      `tracker outbox row ${row.id} parked after ${OUTBOX_MAX_TRIES} tries: readback_failed; fix the cause, then run pod outbox retry ${row.id}`,
+    );
+    const retried = runCli(["outbox", "retry", String(row.id)], {
+      POD_SEAT: "developer",
+    });
+    expect(retried.status).toBe(0);
+    const outcome = await close(reportOf(records));
+    if (!outcome.ok) throw new Error(JSON.stringify(outcome.refusal));
+    expect(outcome).toMatchObject({ ok: true, result: { state: "done" } });
+    expect(tracker.calls.filter((call) => call === "postComment")).toHaveLength(
+      1,
+    );
     expect(tracker.comments).toHaveLength(1);
   });
 

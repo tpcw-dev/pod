@@ -393,7 +393,7 @@ export const event = ledger.table(
   (t) => [
     check(
       "event_type_check",
-      sql`${t.type} in ('start', 'delivery', 'receipt', 'activation', 'activation_requested', 'decision', 'self_decision', 'push', 'pr', 'deploy', 'release', 'takeover', 'escalate', 'cancel', 'stop', 'drain', 'hold', 'resume', 'retry', 'ignored', 'unknown_launch', 'learning', 'outcome', 'close', 'retro', 'digest', 'ruling', 'plan', 'trigger', 'tick', 'standup', 'reply', 'groom_proved', 'groom_adjusted')`,
+      sql`${t.type} in ('start', 'delivery', 'receipt', 'activation', 'activation_requested', 'decision', 'self_decision', 'push', 'pr', 'deploy', 'release', 'takeover', 'escalate', 'cancel', 'stop', 'drain', 'hold', 'resume', 'retry', 'ignored', 'unknown_launch', 'learning', 'outcome', 'close', 'retro', 'digest', 'ruling', 'plan', 'trigger', 'tick', 'standup', 'reply', 'groom_proved', 'groom_adjusted', 'outbox_retry')`,
     ),
     index("event_run_ts").on(t.runId, t.ts),
     uniqueIndex("event_trigger_source_id")
