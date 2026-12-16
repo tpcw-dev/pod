@@ -13,6 +13,8 @@ export interface GitPort {
   localTip(repo: string, branch: string): Promise<string | null>;
   remoteTip(repo: string, branch: string): Promise<string | null>;
   checkedOut(repo: string): Promise<Map<string, string> | null>;
+  worktrees(repo: string): Promise<string[] | null>;
+  removeWorktree(repo: string, path: string): Promise<GitWrite>;
   deleteLocal(repo: string, branch: string, sha: string): Promise<GitWrite>;
   deleteRemote(repo: string, branch: string, sha: string): Promise<GitWrite>;
 }

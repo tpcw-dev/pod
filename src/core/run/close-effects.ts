@@ -135,8 +135,44 @@ export async function openPrRefusal(
   };
 }
 
+function nestedIn(parent: string, paths: readonly string[]): string[] {
+  const prefix = `${parent.replace(/\/+$/, "")}/`;
+  return paths
+    .filter((path) => path.startsWith(prefix))
+    .sort((a, b) => b.length - a.length);
+}
+
+async function removeNested(
+  git: GitPort,
+  row: PlannedWorktree,
+  again: string,
+): Promise<Refusal | null> {
+  if (row.repo === null) return null;
+  const listed = await git.worktrees(row.repo);
+  if (listed === null)
+    return {
+      code: "failed",
+      message: `git worktree list in ${row.repo} failed, so the close cannot find the worktrees nested in ${row.path}`,
+      nextSteps: [again],
+    };
+  for (const path of nestedIn(row.path, listed)) {
+    const removed = await git.removeWorktree(row.repo, path);
+    if (removed.ok) continue;
+    return {
+      code: "failed",
+      message: `git worktree remove ${path} refused: ${removed.reason}`,
+      nextSteps: [
+        `read the work in ${path}, which is nested in Run worktree ${row.path}, and escalate it; do not force its removal`,
+        again,
+      ],
+    };
+  }
+  return null;
+}
+
 export async function removeWorktrees(
   orca: OrcaPort,
+  git: GitPort,
   plan: readonly PlannedWorktree[],
   own: readonly string[],
   reviewed: ReadonlySet<string>,
@@ -153,6 +189,8 @@ export async function removeWorktrees(
       });
       continue;
     }
+    const nested = await removeNested(git, row, again);
+    if (nested !== null) return nested;
     const receipt = await orca.worktreeRemove({
       worktree: row.selector,
       force: reviewed.has(row.path),

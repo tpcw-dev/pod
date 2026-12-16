@@ -195,6 +195,8 @@ function gitPort(fetched: boolean, integration: string | null): GitPort {
     localTip: unused,
     remoteTip: unused,
     checkedOut: unused,
+    worktrees: unused,
+    removeWorktree: unused,
     deleteLocal: unused,
     deleteRemote: unused,
   };
