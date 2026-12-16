@@ -10,6 +10,7 @@ import { dryRunMeta, metaStepsWith, runMeta } from "../core/operate/meta.ts";
 import { metaSeat, realPause } from "../core/operate/meta-seat.ts";
 import { dryRunTick, operateSteps, runTick } from "../core/operate/tick.ts";
 import type { TriggerInput } from "../core/operate/triggers.ts";
+import { fsTranscriptFinder } from "../adapters/transcripts/finder.ts";
 import { codeHostFor } from "./code-host.ts";
 import { usageError } from "./errors.ts";
 import { gitStatus, realGit, worktreeStatus } from "./git.ts";
@@ -132,6 +133,7 @@ export async function tick(input: TickInput): Promise<TickOutput> {
         orca,
         log,
         codeHost: codeHostFor(),
+        transcripts: fsTranscriptFinder(),
         seat: metaSeat({
           db,
           orca,

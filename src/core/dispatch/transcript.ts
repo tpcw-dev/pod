@@ -1,10 +1,5 @@
 import { z } from "zod";
-
-export function pathSegment(value: string): boolean {
-  return (
-    value !== "" && value !== "." && value !== ".." && !/[/\\\0]/.test(value)
-  );
-}
+import { pathSegment } from "../domain/retro.ts";
 
 const TranscriptLocator = z.object({
   harness: z.string().min(1),

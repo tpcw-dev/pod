@@ -7,6 +7,7 @@ import { retroRecord } from "../../src/core/retro/record.ts";
 import { retroRun } from "../../src/core/retro/run.ts";
 import { closeStepKey } from "../../src/core/run/close-record.ts";
 import { envelope, storeRevision } from "../db/fixtures.ts";
+import { emptyFinder } from "../adapters/transcript-roots.ts";
 import { clearDb, describeDb, openDb, resetDb } from "../db/helpers.ts";
 import { createRun, dispatched, events } from "../db/run-fixture.ts";
 import { activeRevision, crewValue, processValue } from "../db/seed.ts";
@@ -141,6 +142,7 @@ describeDb("retro-run", () => {
       caller: "session-1",
       capacity: 3,
       codeHost,
+      transcripts: emptyFinder(),
       command: "pod retro run:run_1 --seat retro-1 --generation 1",
       now: () => new Date(),
     });
@@ -195,6 +197,7 @@ describeDb("retro-run", () => {
       caller: "session-1",
       capacity: 3,
       codeHost,
+      transcripts: emptyFinder(),
       command: "pod retro run:run_1 --seat retro-1 --generation 1",
       now: () => new Date(),
     });

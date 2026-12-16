@@ -5,6 +5,7 @@ import type { ReceiptLog } from "../ledger/receipts.ts";
 import type { CodeHostPort } from "../ports/code-host.ts";
 import type { Db, Repo } from "../ports/db.ts";
 import type { OrcaPort } from "../ports/orca.ts";
+import type { TranscriptFinder } from "../ports/transcript-finder.ts";
 import { hostCapacity } from "../plan/capacity.ts";
 import { ProcessValue } from "../process/schema.ts";
 import { recordedRetro } from "../retro/due.ts";
@@ -17,6 +18,7 @@ export interface RetroDeps {
   orca: OrcaPort;
   log: ReceiptLog;
   codeHost: CodeHostPort;
+  transcripts: TranscriptFinder;
 }
 
 export const retroInput: PacketInput = async (repo, ctx) => {
@@ -105,6 +107,7 @@ async function retroOne(
     host: ctx.host,
     capacity,
     codeHost: deps.codeHost,
+    transcripts: deps.transcripts,
     caller: run.coordinator,
     command: `pod retro run:${runId} --seat ${seat} --generation ${run.owner_generation}`,
     now: () => ctx.now,

@@ -40,6 +40,15 @@ import {
 } from "./run-fixture.ts";
 import { activeRevision, crewValue, processValue } from "./seed.ts";
 import { runShow, runUse, staleHandle } from "./takeover-fixture.ts";
+import { fsTranscriptFinder } from "../../src/adapters/transcripts/finder.ts";
+import type { HarnessRoots } from "../../src/adapters/transcripts/finder.ts";
+import {
+  claude,
+  claudeSession,
+  grok,
+  grokSession,
+  transcriptRoots,
+} from "../adapters/transcript-roots.ts";
 
 const hold = ["timeout", "cancel", "unknown"];
 const method = "Read each finding class and quote the transcript line.";
@@ -80,6 +89,7 @@ let clock = Date.parse("2026-11-11T00:00:00.000Z");
 const now = () => new Date((clock += 1000));
 
 let conn: Connection;
+let roots: HarnessRoots;
 let specs: string[];
 let froms: (string | undefined)[];
 
@@ -105,6 +115,19 @@ function withSession(dispatchId: string, taskId: string, sessionId: string) {
     launch: {
       ...reply.launch,
       effective: { ...reply.launch.effective, sessionId },
+    },
+  };
+}
+
+function grokReceipt(dispatchId: string, taskId: string) {
+  const reply = started(dispatchId, taskId) as {
+    launch: { effective: Record<string, unknown> };
+  };
+  return {
+    ...reply,
+    launch: {
+      ...reply.launch,
+      effective: { agent: "grok", model: "grok-4", effort: "medium" },
     },
   };
 }
@@ -149,6 +172,7 @@ async function launchBefore(taskId: string, seat: string, reply: unknown) {
 
 async function seed(kinds: string[] = ["lead", "tech"]) {
   await clearDb(conn);
+  roots = transcriptRoots();
   specs = [];
   froms = [];
   await activeRevision(conn.db, "policy", "default", {
@@ -162,7 +186,7 @@ async function seed(kinds: string[] = ["lead", "tech"]) {
   await launch("task_b", "dev-1", withSession("ctx_dev", "task_b", "sess-1"));
   await conn.db.setTaskState("task_b", "done");
   await conn.db.setTaskState("task_r", "ready");
-  await launch("task_r", "rev-1", started("ctx_rev", "task_r"));
+  await launch("task_r", "rev-1", grokReceipt("ctx_rev", "task_r"));
   await conn.db.setTaskState("task_r", "done");
   await conn.db.appendEvent({
     type: "pr",
@@ -225,6 +249,7 @@ function runInput(over: Partial<RetroRunInput> = {}): RetroRunInput {
     host: "local",
     capacity: 3,
     codeHost,
+    transcripts: fsTranscriptFinder(roots),
     caller: "session-1",
     command: "pod retro run:run_1 --seat retro-1 --generation 1",
     now,
@@ -352,7 +377,7 @@ describeDb("pod retro", () => {
         "- ctx_dev developer dev-1: /transcripts/sess-1.jsonl",
       );
       expect(spec).toContain(
-        "- ctx_rev reviewer rev-1: absent, the launch receipt named no session id",
+        "- ctx_rev reviewer rev-1: absent, grok wrote no session for this Dispatch on this host",
       );
       expect(spec).toContain("Merged PRs: pr:7 merged def5678");
       expect(spec).toContain("Tracker record: story:S-1 (linear)");
@@ -361,6 +386,80 @@ describeDb("pod retro", () => {
       expect((await conn.db.getRun("run_1"))?.state).toBe("done");
       const rows = await conn.db.listDispatches("run_1");
       expect(rows.map((row) => row.dispatch_id)).toContain("ctx_retro");
+    });
+
+    test("a grok session whose first prompt names the Dispatch resolves it, and a stored locator still wins", async () => {
+      const path = grokSession(roots, "/w/one", "01a2", [
+        grok.userInfo,
+        grok.prompt("worker preamble --dispatch-id ctx_rev"),
+      ]);
+      claudeSession(roots, "/w/one", "sess-folder", [
+        claude.prompt("worker preamble --dispatch-id ctx_dev"),
+      ]);
+      const outcome = await runRetro();
+      expect(outcome).toMatchObject({
+        ok: true,
+        result: {
+          transcripts: [
+            {
+              dispatch_id: "ctx_dev",
+              session_id: "sess-1",
+              path: "/transcripts/sess-1.jsonl",
+              status: "resolved",
+            },
+            {
+              dispatch_id: "ctx_rev",
+              harness: "grok",
+              session_id: "01a2",
+              path,
+              status: "resolved",
+            },
+          ],
+        },
+      });
+      expect(specs[0]).toContain(`- ctx_rev reviewer rev-1: ${path}`);
+    });
+
+    test("two grok sessions that name the Dispatch resolve unresolved with the count", async () => {
+      for (const session of ["one", "two"])
+        grokSession(roots, "/w/one", session, [
+          grok.prompt("worker preamble --dispatch-id ctx_rev"),
+        ]);
+      const outcome = await runRetro();
+      expect(outcome).toMatchObject({
+        ok: true,
+        result: {
+          transcripts: [
+            { dispatch_id: "ctx_dev", status: "resolved" },
+            {
+              dispatch_id: "ctx_rev",
+              harness: "grok",
+              session_id: null,
+              path: null,
+              status: "unresolved",
+              matches: 2,
+            },
+          ],
+        },
+      });
+      expect(specs[0]).toContain(
+        "- ctx_rev reviewer rev-1: grok, 2 sessions in this worktree name this Dispatch",
+      );
+    });
+
+    test("a found session stores nothing: no locator on the launch record and no prompt text in an event", async () => {
+      const secret = "prompt-text-that-must-not-be-stored";
+      grokSession(roots, "/w/one", "01a2", [
+        grok.prompt(`${secret} --dispatch-id ctx_rev`),
+      ]);
+      expect(await runRetro()).toMatchObject({ ok: true });
+      const rows = await conn.db.listDispatches("run_1");
+      const rev = rows.find((row) => row.dispatch_id === "ctx_rev");
+      expect(rev?.effective_launch).not.toHaveProperty("transcript");
+      const stored = await conn.sql<{ text: string }[]>`
+        select payload::text as text from ledger.event
+        union all select effective_launch::text from ledger.dispatch`;
+      expect(stored.some((row) => row.text.includes(secret))).toBe(false);
     });
 
     test("the launch record keeps the receipt's session id as a locator and no path", async () => {

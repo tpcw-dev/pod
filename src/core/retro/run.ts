@@ -9,11 +9,12 @@ import type { ReceiptLog } from "../ledger/receipts.ts";
 import type { CodeHostPort } from "../ports/code-host.ts";
 import type { Db } from "../ports/db.ts";
 import type { OrcaPort } from "../ports/orca.ts";
+import type { TranscriptFinder } from "../ports/transcript-finder.ts";
 import { createTask } from "../process/project.ts";
 import { afterClose, ProcessValue } from "../process/schema.ts";
 import { readPrs } from "../run/close-effects.ts";
 import { dueRun, recordedRetro, retroOpKey } from "./due.ts";
-import { retroPacket } from "./packet.ts";
+import { findTranscripts, retroPacket } from "./packet.ts";
 
 export const retroStep = "retro";
 
@@ -25,6 +26,7 @@ export interface RetroRunInput {
   host: string;
   capacity: number | null;
   codeHost: CodeHostPort;
+  transcripts: TranscriptFinder;
   caller: string;
   command: string;
   now: () => Date;
@@ -143,6 +145,7 @@ export async function retroRun(
       merge_commit: read.state?.merge_commit ?? null,
     })),
     templates: await hostTranscripts(db, input.host),
+    finds: await findTranscripts(dispatches, input.transcripts),
   });
   const again = againWith(input);
 

@@ -7,6 +7,7 @@ import {
 import { hostCapacity } from "../core/plan/capacity.ts";
 import { retroRecord } from "../core/retro/record.ts";
 import { retroRun } from "../core/retro/run.ts";
+import { fsTranscriptFinder } from "../adapters/transcripts/finder.ts";
 import { openDatabase } from "./database.ts";
 import { codeHostFor } from "./code-host.ts";
 import { PodError, exitFor, schemaError } from "./errors.ts";
@@ -51,6 +52,7 @@ export async function retroRunVerb(
       host: host.hostId,
       capacity: await hostCapacity(db, host.hostId, new Date()),
       codeHost: codeHostFor(),
+      transcripts: fsTranscriptFinder(),
       caller: process.env["POD_COORDINATOR"] ?? "",
       command,
       now: () => new Date(),
