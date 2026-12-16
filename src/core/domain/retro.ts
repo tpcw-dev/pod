@@ -17,6 +17,12 @@ export type Finding = z.infer<typeof Finding>;
 
 export const Findings = z.array(Finding);
 
+export function pathSegment(value: string): boolean {
+  return (
+    value !== "" && value !== "." && value !== ".." && !/[/\\\0]/.test(value)
+  );
+}
+
 const TranscriptStatus = z.enum(["resolved", "unresolved", "absent"]);
 
 export const TranscriptLine = z.object({
@@ -25,6 +31,7 @@ export const TranscriptLine = z.object({
   session_id: z.string().nullable(),
   path: z.string().nullable(),
   status: TranscriptStatus,
+  matches: z.int().optional(),
 });
 export type TranscriptLine = z.infer<typeof TranscriptLine>;
 

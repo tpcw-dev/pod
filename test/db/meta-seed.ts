@@ -11,6 +11,7 @@ import {
   type MetaStep,
 } from "../../src/core/operate/meta.ts";
 import { unbuiltSeat } from "../../src/core/operate/meta-digest.ts";
+import { emptyFinder } from "../adapters/transcript-roots.ts";
 import { noCalls } from "../orca/temp-fixtures.ts";
 import type { Refused } from "../../src/core/domain/outcome.ts";
 import { envelope, storeRevision } from "./fixtures.ts";
@@ -93,6 +94,7 @@ export function metaTable(
     orca: noCalls(),
     log: receiptLog(conn.db, host),
     codeHost: makeFixtureCodeHost({ prs: [] }),
+    transcripts: emptyFinder(),
     seat: unbuiltSeat,
     ...over,
   });
