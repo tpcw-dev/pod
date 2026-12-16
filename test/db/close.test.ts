@@ -634,6 +634,116 @@ describeDb("pod run close", () => {
     });
   });
 
+  describe("nested worktrees", () => {
+    const reviewer = "/w/one/.tmp/crew/reviewer/checkout";
+    const reviewerPr = "/w/one/.tmp/crew/reviewer/pr-167";
+    const foreignNested = "/w/two/.tmp/crew/reviewer/checkout";
+
+    function nestedGit(
+      listed: () => string[],
+      refuse: ReadonlySet<string> = new Set(),
+    ) {
+      const removed: string[] = [];
+      const git = fakeGit({
+        checkout: () => Promise.resolve(checkout),
+        worktrees: () => Promise.resolve(listed()),
+        removeWorktree: (repo, path) => {
+          expect(repo).toBe("/r");
+          if (refuse.has(path))
+            return Promise.resolve({
+              ok: false as const,
+              reason: `fatal: '${path}' contains modified or untracked files, use --force to delete it`,
+            });
+          removed.push(path);
+          return Promise.resolve({ ok: true as const });
+        },
+      });
+      return { git, removed };
+    }
+
+    test("a clean nested worktree is removed before the Run worktree, and a foreign worktree's nested one is not touched", async () => {
+      await readyToClose();
+      await seatDispatch("ctx_2", "id:repo-2::/w/two");
+      const { git, removed } = nestedGit(() => [
+        "/r",
+        "/w/one",
+        reviewer,
+        "/w/two",
+        foreignNested,
+        "/w/one-other",
+      ]);
+      const outcome = await close([shown(term, false), removedWorktree()], {
+        git,
+        codeHost: makeFixtureCodeHost({ prs: [closedPr] }),
+      });
+      expect(outcome).toMatchObject({
+        ok: true,
+        result: {
+          state: "done",
+          worktrees: [
+            { path: "/w/one", removed: true, via: "removed" },
+            { path: "/w/two", removed: false, reason: "not_run_worktree" },
+          ],
+        },
+      });
+      expect(removed).toEqual([reviewer]);
+    });
+
+    test("a nested worktree git refuses to remove refuses the close with its path, and a re-run finds only what remains", async () => {
+      await readyToClose();
+      let listed = ["/r", "/w/one", reviewer, reviewerPr];
+      const first = nestedGit(() => listed, new Set([reviewerPr]));
+      const refused = await close([shown(term, false)], {
+        git: first.git,
+        codeHost: makeFixtureCodeHost({ prs: [closedPr] }),
+      });
+      expect(refused).toMatchObject({
+        ok: false,
+        refusal: {
+          code: "failed",
+          message: expect.stringContaining(
+            `git worktree remove ${reviewerPr} refused: fatal:`,
+          ),
+          nextSteps: [
+            expect.stringMatching(
+              new RegExp(`read the work in ${reviewerPr}.*do not force`),
+            ),
+            expect.stringContaining("pod run close"),
+          ],
+        },
+      });
+      expect(first.removed).toEqual([reviewer]);
+      expect(await runState()).toBe("active");
+
+      listed = ["/r", "/w/one", reviewerPr];
+      const second = nestedGit(() => listed);
+      const outcome = await close([shown(term, false), removedWorktree()], {
+        git: second.git,
+        codeHost: makeFixtureCodeHost({ prs: [closedPr] }),
+      });
+      expect(outcome).toMatchObject({ ok: true, result: { state: "done" } });
+      expect(second.removed).toEqual([reviewerPr]);
+    });
+
+    test("an unreadable worktree list refuses the close before the Run worktree is touched", async () => {
+      await readyToClose();
+      const outcome = await close([shown(term, false)], {
+        git: fakeGit({
+          checkout: () => Promise.resolve(checkout),
+          worktrees: () => Promise.resolve(null),
+        }),
+        codeHost: makeFixtureCodeHost({ prs: [closedPr] }),
+      });
+      expect(outcome).toMatchObject({
+        ok: false,
+        refusal: {
+          code: "failed",
+          message: expect.stringContaining("git worktree list in /r failed"),
+        },
+      });
+    });
+  });
+
   test("a re-run of a close whose archive holds a foreign worktree first skips it and finishes", async () => {
     await readyToClose();
     await seatDispatch("ctx_2", "id:repo-2::/w/two");
@@ -1098,6 +1208,8 @@ describeDb("pod run close", () => {
         localTip: refuse("localTip"),
         remoteTip: refuse("remoteTip"),
         checkedOut: refuse("checkedOut"),
+        worktrees: refuse("worktrees"),
+        removeWorktree: refuse("removeWorktree"),
         deleteLocal: refuse("deleteLocal"),
         deleteRemote: refuse("deleteRemote"),
       };

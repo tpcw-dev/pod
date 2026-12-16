@@ -75,6 +75,13 @@ export function parseCheckedOut(porcelain: string): Map<string, string> {
   return found;
 }
 
+export function parseWorktreePaths(porcelain: string): string[] {
+  return porcelain
+    .split("\n")
+    .filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length));
+}
+
 export const realGit: GitPort = {
   checkout(path) {
     if (!existsSync(path)) return Promise.resolve(null);
@@ -122,6 +129,13 @@ export const realGit: GitPort = {
   checkedOut(repo) {
     const listed = text(repo, "worktree", "list", "--porcelain");
     return Promise.resolve(listed === null ? null : parseCheckedOut(listed));
+  },
+  worktrees(repo) {
+    const listed = text(repo, "worktree", "list", "--porcelain");
+    return Promise.resolve(listed === null ? null : parseWorktreePaths(listed));
+  },
+  removeWorktree(repo, path) {
+    return Promise.resolve(written(git(repo, "worktree", "remove", path)));
   },
   deleteLocal(repo, branch, sha) {
     return Promise.resolve(

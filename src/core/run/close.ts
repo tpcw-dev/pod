@@ -308,6 +308,7 @@ const closeSteps: readonly CloseStep[] = [
       );
       const removed = await removeWorktrees(
         orca,
+        input.git,
         record.worktrees,
         own,
         reviewed,

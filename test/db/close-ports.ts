@@ -11,6 +11,9 @@ export function fakeGit(over: Partial<GitPort> = {}): GitPort {
     localTip: () => Promise.resolve(null),
     remoteTip: () => Promise.resolve(null),
     checkedOut: () => Promise.resolve(new Map()),
+    worktrees: () => Promise.resolve([]),
+    removeWorktree: () =>
+      Promise.reject(new Error("no worktree remove expected")),
     deleteLocal: () => Promise.reject(new Error("no local delete expected")),
     deleteRemote: () => Promise.reject(new Error("no remote delete expected")),
     ...over,
