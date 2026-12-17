@@ -150,6 +150,7 @@ export async function learn(
   conn: Connection,
   text: string,
   at: Date,
+  project: string | null = null,
 ): Promise<number> {
   const added = await addLearning(conn.db, {
     row: {
@@ -158,7 +159,7 @@ export async function learn(
       text,
       adoption: "new",
       area: "process",
-      project_id: null,
+      project_id: project,
       kind: "lead",
       reporter: "lead",
     },
@@ -167,6 +168,37 @@ export async function learn(
   });
   if (!added.ok) throw new Error(added.refusal.message);
   return added.id;
+}
+
+/** A FAIL receipt, with its event, on the review Task of `run_1`. */
+export async function failReceipt(conn: Connection, at: Date): Promise<void> {
+  const snapshot = await conn.db.getSnapshot("run_1");
+  if (snapshot === null) throw new Error("no run_1 snapshot");
+  const receipt = await conn.db.insertGateReceipt({
+    gate_id: "pr",
+    run_id: "run_1",
+    task_id: "task_r",
+    scope: "story",
+    spec_revision_id: snapshot.process_revision_id,
+    candidate_sha: "0123456789abcdef0123456789abcdef01234567",
+    deployed_revision: null,
+    keeper: "reviewer",
+    outcome: "FAIL",
+    source: {},
+    sync_state: "synced",
+    created_at: at,
+  });
+  await conn.db.appendEvent({
+    type: "receipt",
+    ts: at,
+    host: "local",
+    run_id: "run_1",
+    task_id: "task_r",
+    dispatch_id: null,
+    op_key: null,
+    payload: { receipt_id: receipt.id, gate: "pr", outcome: "FAIL" },
+    source: { kind: "command", verb: "verdict post" },
+  });
 }
 
 export async function needsHuman(

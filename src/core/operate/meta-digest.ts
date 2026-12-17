@@ -3,7 +3,7 @@ import { parseDocument } from "yaml";
 import { z } from "zod";
 import { digestCap } from "../config/digest-cap.ts";
 import { postDigest } from "../digest/post.ts";
-import { acceptProposalFile, dayOf } from "../domain/digest.ts";
+import { acceptProposalFile, dayOf, scopeOf } from "../domain/digest.ts";
 import { Json } from "../domain/json.ts";
 import type { Db, Repo } from "../ports/db.ts";
 import { activeProcesses } from "../process/active.ts";
@@ -59,6 +59,19 @@ export interface DigestDeps {
 
 export function projectOf(scope: string): string | null {
   return scope.startsWith("project:") ? scope.slice("project:".length) : null;
+}
+
+/** `global`, then each project with a `new` learning or a queued proposal. */
+export async function digestScopes(repo: Repo): Promise<string[]> {
+  const learnings = await repo.listLearnings({ adoption: "new" });
+  const queued = await repo.listQueuedScopes();
+  const projects = new Set(
+    [
+      ...learnings.map((row) => row.project_id),
+      ...queued.map(projectOf),
+    ].filter((project) => project !== null),
+  );
+  return ["global", ...[...projects].sort().map(scopeOf)];
 }
 
 const LearningEvent = z.looseObject({ learning_id: z.int() });
@@ -399,7 +412,7 @@ export function digestMetaStep(deps: DigestDeps): MetaStep {
     name: digestStep,
     built: deps.seat.built,
     output: "digest",
-    scope: () => "global",
+    scopes: digestScopes,
     input: digestInput,
     run: (ctx) => runDigest(deps, ctx),
   };

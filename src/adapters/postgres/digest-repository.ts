@@ -19,6 +19,7 @@ type DigestRepo = Pick<
   | "insertDigestProposal"
   | "getDigestProposal"
   | "listOpenProposals"
+  | "listQueuedScopes"
   | "listShownProposals"
   | "showDigestProposal"
   | "ruleDigestProposal"
@@ -92,6 +93,16 @@ export function makeDigestRepo(x: Executor): DigestRepo {
         .where(and(eq(digestProposal.scope, scope), openKey))
         .orderBy(asc(digestProposal.postedOn), asc(digestProposal.id));
       return rows.map(toProposal);
+    },
+
+    async listQueuedScopes() {
+      const rows = await x
+        .select({ scope: digestProposal.scope })
+        .from(digestProposal)
+        .where(and(openKey, isNull(digestProposal.shownOn)))
+        .groupBy(digestProposal.scope)
+        .orderBy(asc(digestProposal.scope));
+      return rows.map((row) => row.scope);
     },
 
     async listShownProposals(scope, day) {

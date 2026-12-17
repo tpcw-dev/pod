@@ -200,6 +200,7 @@ describeDb("the packet and the verified watermark", () => {
     );
     expect(outcome.slots[0]?.steps[0]).toEqual({
       step: "retro",
+      scope,
       op_key: metaStepOpKey("retro", scope, null),
       result: "timed_out",
       detail: { packet_minutes: 30 },

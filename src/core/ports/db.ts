@@ -166,6 +166,8 @@ export interface Repo {
   ): Promise<{ proposal: DigestProposal; created: boolean }>;
   getDigestProposal(id: number): Promise<DigestProposal | null>;
   listOpenProposals(scope: string): Promise<DigestProposal[]>;
+  /** Scopes with an unruled proposal no digest has shown, in name order. */
+  listQueuedScopes(): Promise<string[]>;
   listShownProposals(scope: string, day: string): Promise<DigestProposal[]>;
   showDigestProposal(id: number, day: string): Promise<void>;
   ruleDigestProposal(id: number, verdict: Verdict, at: Date): Promise<boolean>;
