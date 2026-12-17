@@ -120,6 +120,7 @@ const stepHeadings: Partial<Record<StepOutcome | MetaStepOutcome, LogHeading>> =
 function stepLines(
   steps: readonly {
     step: string;
+    scope?: string | undefined;
     result: StepOutcome | MetaStepOutcome;
     detail: Json;
   }[],
@@ -129,7 +130,9 @@ function stepLines(
     if (heading === undefined) return [];
     const detail =
       step.detail === null ? "" : ` ${JSON.stringify(step.detail)}`;
-    return [[heading, cut(`tick step ${step.step} ${step.result}${detail}`)]];
+    const name =
+      step.scope === undefined ? step.step : `${step.step} ${step.scope}`;
+    return [[heading, cut(`tick step ${name} ${step.result}${detail}`)]];
   });
 }
 

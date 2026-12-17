@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import type { Connection } from "../../src/adapters/postgres/connection.ts";
 import type { Json } from "../../src/core/domain/json.ts";
+import type { Db } from "../../src/core/ports/db.ts";
 import {
   dryRunMeta,
   runMeta,
@@ -68,12 +69,14 @@ describeDb("pod tick --agenda meta", () => {
     expect(slot?.steps).toEqual([
       {
         step: "retro",
+        scope: `host:${host}`,
         op_key: metaStepOpKey("retro", `host:${host}`, null),
         result: "ok",
         detail: { runs: [], held: 0 },
       },
       {
         step: "digest",
+        scope: "global",
         op_key: metaStepOpKey("digest", "global", null),
         result: "not_built",
         detail: null,
@@ -278,6 +281,53 @@ describeDb("pod tick --agenda meta", () => {
       { step: "digest", result: "ok" },
     ]);
     expect(digested).toBe(1);
+  });
+
+  test("a step whose scopes do not list is one failed record, and the next step runs", async () => {
+    await seedMeta(conn);
+    const steps = built("retro", {
+      scopes: () => Promise.reject(new Error("no scopes")),
+    });
+    const ranSteps = ran(await runMeta(conn.db, metaInput(after), steps))
+      .slots[0]?.steps;
+    expect(ranSteps).toEqual([
+      {
+        step: "retro",
+        op_key: expect.any(String),
+        result: "failed",
+        detail: { message: "no scopes" },
+      },
+      expect.objectContaining({ step: "digest", result: "not_built" }),
+    ]);
+    const dry = ran(
+      await dryRunMeta(conn.db, metaInput(after, "morning"), steps),
+    );
+    expect(dry.slots[0]?.steps).toEqual(ranSteps);
+  });
+
+  test("a scope whose watermark does not read is failed, and the next scope runs", async () => {
+    await seedMeta(conn);
+    const steps = built("retro", {
+      scopes: () => Promise.resolve(["host:bad", "host:good"]),
+      run: () => Promise.resolve({ result: "ok", detail: null }),
+    });
+    const db: Db = {
+      ...conn.db,
+      eventsWith: (type, match) =>
+        JSON.stringify(match).includes("host:bad")
+          ? Promise.reject(new Error("no watermark"))
+          : conn.db.eventsWith(type, match),
+    };
+    expect(
+      await runMetaSteps(db, metaInput(after), ["retro"], steps),
+    ).toMatchObject([
+      {
+        scope: "host:bad",
+        result: "failed",
+        detail: { message: "no watermark" },
+      },
+      { scope: "host:good", result: "ok" },
+    ]);
   });
 
   test("a built step without packet limits fails config_missing and the next step runs", async () => {

@@ -1,9 +1,11 @@
 import { writeFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import type { Connection } from "../../src/adapters/postgres/connection.ts";
+import { postDigest } from "../../src/core/digest/post.ts";
 import { prepareDigest } from "../../src/core/digest/prepare.ts";
 import type { MetaStepRecord } from "../../src/core/domain/tick.ts";
 import {
+  dryRunMeta,
   runMeta,
   runMetaSteps,
   type MetaClock,
@@ -20,6 +22,7 @@ import {
 } from "../../src/core/operate/watermark.ts";
 import { clearDb, describeDb, openDb, resetDb } from "./helpers.ts";
 import {
+  failReceipt,
   fileSeat,
   learn,
   metaProcess,
@@ -31,7 +34,7 @@ import {
   retroRecorded,
   seedMorning,
 } from "./meta-digest-seed.ts";
-import { metaInput, metaTable, ran, seedMeta } from "./meta-seed.ts";
+import { activate, metaInput, metaTable, ran, seedMeta } from "./meta-seed.ts";
 import { createRun, replay } from "./run-fixture.ts";
 import { activeRevision } from "./seed.ts";
 
@@ -65,6 +68,41 @@ async function digestOnly(over: Partial<MetaDeps>) {
     metaTable(conn, over),
   );
   return record;
+}
+
+function digestRecords(steps: readonly MetaStepRecord[] | undefined) {
+  return (steps ?? [])
+    .filter((each) => each.step === "digest")
+    .map((each) => [each.scope, each.result]);
+}
+
+/** Runs the digest step with no tick event, as a slot killed before it does. */
+function stoppedSlot(over: Partial<MetaDeps>) {
+  return runMetaSteps(
+    conn.db,
+    metaInput(after),
+    ["digest"],
+    metaTable(conn, over),
+  );
+}
+
+async function projectCap(project: string, cap: number) {
+  await activate(conn, "policy", "default", "project", project, {
+    ...morningPolicy,
+    limits: { ...morningPolicy.limits, digest_per_day: cap },
+  });
+}
+
+async function posts() {
+  const rows = await conn.sql<
+    { scope: string; cap: number; shown: number; queued: number }[]
+  >`
+    select payload->>'scope' as scope, (payload->>'cap')::int as cap,
+      jsonb_array_length(payload->'shown') as shown,
+      jsonb_array_length(payload->'queued') as queued
+    from ledger.event
+    where type = 'digest' and not payload ? 'meta' order by id`;
+  return rows.map((row) => ({ ...row }));
 }
 
 async function digestEvents() {
@@ -377,4 +415,180 @@ describeDb("meta retro and digest steps", () => {
       detail: { code: "config_missing" },
     });
   });
+
+  test("each project with new learnings gets its own digest under its own cap, after global", async () => {
+    await seedMorning(conn);
+    await projectCap("a", 1);
+    await projectCap("b", 3);
+    for (const project of ["b", "a"])
+      for (const n of [1, 2, 3, 4])
+        await learn(conn, `${project}${n}`, t0, project);
+    await learn(conn, "shared", t0);
+    const dry = ran(
+      await dryRunMeta(
+        conn.db,
+        metaInput(after),
+        metaTable(conn, { seat: fileSeat([]) }),
+      ),
+    ).slots[0]?.steps;
+    expect(await digestEvents()).toEqual([]);
+    const requests: MetaSeatRequest[] = [];
+    const steps = await slot(after, { seat: fileSeat(requests) });
+    expect(digestRecords(steps)).toEqual([
+      ["global", "ok"],
+      ["project:a", "ok"],
+      ["project:b", "ok"],
+    ]);
+    expect(dry?.map((each) => [each.step, each.scope, each.op_key])).toEqual(
+      steps?.map((each) => [each.step, each.scope, each.op_key]),
+    );
+    expect(requests.map((each) => packetEvents(each).length)).toEqual([
+      1, 4, 4,
+    ]);
+    expect(await posts()).toEqual([
+      { scope: "global", cap: 2, shown: 1, queued: 0 },
+      { scope: "project:a", cap: 1, shown: 1, queued: 3 },
+      { scope: "project:b", cap: 3, shown: 3, queued: 1 },
+    ]);
+    for (const scope of ["global", "project:a", "project:b"])
+      expect(
+        await readWatermark(conn.db, "digest", "digest", scope),
+      ).not.toBeNull();
+  });
+
+  test("a project with only a queued proposal runs and shows it with no Seat", async () => {
+    await seedMorning(conn);
+    await projectCap("a", 1);
+    const ids = [
+      await learn(conn, "one", t0, "a"),
+      await learn(conn, "two", t0, "a"),
+    ];
+    const posted = await postDigest(conn.db, {
+      project: "a",
+      proposals: ids.map((id) => ({
+        theme: `t${id}`,
+        text: `proposal ${id}`,
+        learning_ids: [id],
+        evidence_refs: [`learning:${id}`],
+      })),
+      host: "local",
+      now: () => after,
+    });
+    expect(posted).toMatchObject({ ok: true, queued: 1 });
+    for (const id of ids)
+      await conn.db.setLearningAdoption(id, "proposed", after);
+    expect(
+      await conn.db.listLearnings({ adoption: "new", project: "a" }),
+    ).toEqual([]);
+    expect(await conn.db.listQueuedScopes()).toEqual(["project:a"]);
+    const requests: MetaSeatRequest[] = [];
+    const steps = await slot(nextDay, { seat: fileSeat(requests) });
+    expect(digestRecords(steps)).toEqual([
+      ["global", "ok"],
+      ["project:a", "ok"],
+    ]);
+    expect(requests).toEqual([]);
+    expect(await posts()).toContainEqual({
+      scope: "project:a",
+      cap: 1,
+      shown: 1,
+      queued: 0,
+    });
+    const settled = await slot(thirdDay, { seat: fileSeat(requests) });
+    expect(digestRecords(settled)).toEqual([["global", "ok"]]);
+  });
+
+  test("a project with only a FAIL receipt does not run", async () => {
+    await seedMorning(conn);
+    await createRun(conn, "a");
+    await failReceipt(conn, t0);
+    expect(await conn.db.failReceiptsSince(t0, "a")).toHaveLength(1);
+    const requests: MetaSeatRequest[] = [];
+    const steps = await slot(after, { seat: fileSeat(requests) });
+    expect(digestRecords(steps)).toEqual([["global", "ok"]]);
+    expect(requests[0]?.packet).toContain("FAIL receipt");
+  });
+
+  test("one scope's failure or timeout leaves the next scope ok", async () => {
+    await seedMorning(conn);
+    await learn(conn, "one", t0, "a");
+    await learn(conn, "two", t0, "b");
+    const files = fileSeat([]);
+    const failing: MetaSeat = {
+      built: true,
+      run: (request) =>
+        request.scope === "project:a"
+          ? Promise.resolve({ ok: false, message: "seat ended" })
+          : files.run(request),
+    };
+    expect(digestRecords(await stoppedSlot({ seat: failing }))).toEqual([
+      ["global", "ok"],
+      ["project:a", "failed"],
+      ["project:b", "ok"],
+    ]);
+
+    await learn(conn, "three", t0, "b");
+    let expire: () => void = () => undefined;
+    const stalled: MetaSeat = {
+      built: true,
+      run: (request) => {
+        if (request.scope !== "project:a") return files.run(request);
+        expire();
+        return new Promise((resolve) =>
+          request.signal.addEventListener("abort", () =>
+            resolve({ ok: false, message: "stopped" }),
+          ),
+        );
+      },
+    };
+    const minutes: number[] = [];
+    const clock: MetaClock = {
+      deadline: (limit) => {
+        minutes.push(limit);
+        return new Promise((resolve) => (expire = resolve));
+      },
+    };
+    const timed = await runMetaSteps(
+      conn.db,
+      metaInput(after),
+      ["digest"],
+      metaTable(conn, { seat: stalled }),
+      clock,
+    );
+    expect(digestRecords(timed)).toEqual([
+      ["global", "ok"],
+      ["project:a", "timed_out"],
+      ["project:b", "ok"],
+    ]);
+    expect(minutes).toEqual([30, 30, 30]);
+  });
+
+  test.each([
+    ["after its outputs", undefined],
+    ["before its outputs", () => Promise.resolve(false)],
+  ])(
+    "a slot stopped %s posts no project proposal twice on its rerun",
+    async (_when, readback) => {
+      await seedMorning(conn);
+      await projectCap("a", 1);
+      await learn(conn, "one", t0, "a");
+      await learn(conn, "two", t0, "a");
+      await learn(conn, "three", t0, "b");
+      const seat = fileSeat([]);
+      await stoppedSlot({ seat, ...(readback ? { readback } : {}) });
+      const before = await posts();
+      expect(before).toEqual([
+        { scope: "global", cap: 2, shown: 0, queued: 0 },
+        { scope: "project:a", cap: 1, shown: 1, queued: 1 },
+        { scope: "project:b", cap: 2, shown: 1, queued: 0 },
+      ]);
+      expect(await proposals()).toBe(3);
+      expect(digestRecords(await slot(later, { seat }))).toEqual([
+        ["global", "ok"],
+        ["project:a", "ok"],
+      ]);
+      expect(await proposals()).toBe(3);
+      expect(await posts()).toEqual(before);
+    },
+  );
 });

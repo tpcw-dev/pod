@@ -135,6 +135,7 @@ export type MetaStepOutcome = z.infer<typeof MetaStepOutcome>;
 
 export const MetaStepRecord = z.strictObject({
   step: MetaStepName,
+  scope: Name.optional(),
   op_key: Name,
   result: MetaStepOutcome,
   detail: Json.nullable(),

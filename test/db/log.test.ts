@@ -230,6 +230,36 @@ describe("groupLog", () => {
     ]);
   });
 
+  test("a meta tick step that names its scope prints it", () => {
+    const meta: Event = {
+      ...events[8]!,
+      payload: {
+        agenda: "meta",
+        host: "local",
+        tick_id: "tick:meta",
+        actor: "person:human",
+        schedule_revision: "rev",
+        slot: "morning",
+        steps: [
+          {
+            step: "digest",
+            scope: "project:pod",
+            op_key: "m1",
+            result: "failed",
+            detail: { code: "seat_failed" },
+          },
+        ],
+      },
+    };
+    expect(
+      groupLog([meta], "local").flatMap((group) =>
+        group.lines.map((line) => `${group.heading}: ${line.text}`),
+      ),
+    ).toEqual([
+      'Errors: tick step digest project:pod failed {"code":"seat_failed"}',
+    ]);
+  });
+
   test("a host attention drain is a Held line with no Run phrase", () => {
     const drain: Event = {
       ...events[0]!,

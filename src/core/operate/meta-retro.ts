@@ -152,7 +152,7 @@ export function retroMetaStep(deps: RetroDeps): MetaStep {
     name: "retro",
     built: true,
     output: "retro",
-    scope: (host) => `host:${host}`,
+    scopes: (_repo, host) => Promise.resolve([`host:${host}`]),
     input: retroInput,
     run: (ctx) => runRetro(deps, ctx),
   };

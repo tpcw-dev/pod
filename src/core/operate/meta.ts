@@ -46,7 +46,7 @@ export interface MetaStep {
   name: MetaStepName;
   built: boolean;
   output: EventType;
-  scope(host: string): string;
+  scopes(repo: Repo, host: string): Promise<readonly string[]>;
   input: PacketInput;
   run(ctx: MetaStepContext): Promise<MetaStepResult>;
 }
@@ -221,19 +221,85 @@ async function runCapped(
   }
 }
 
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The record of a step whose scopes, or one scope's watermark, did not read. */
+function unreadRecord(
+  step: MetaStepName,
+  scope: string | null,
+  error: unknown,
+): MetaStepRecord {
+  return {
+    step,
+    ...(scope === null ? {} : { scope }),
+    op_key: derivedOpKey("tick", {
+      agenda: "meta",
+      step,
+      scope: scope ?? "unlisted",
+      watermark: "unread",
+    }),
+    result: "failed",
+    detail: { message: messageOf(error) },
+  };
+}
+
+/** Records each step once per scope, in order; no failure stops a later one. */
+async function recordScopes(
+  repo: Repo,
+  host: string,
+  steps: readonly MetaStep[],
+  record: (
+    step: MetaStep,
+    scope: string,
+    watermark: Watermark | null,
+  ) => Promise<MetaStepRecord>,
+): Promise<MetaStepRecord[]> {
+  const records: MetaStepRecord[] = [];
+  for (const step of steps) {
+    let scopes: readonly string[];
+    try {
+      scopes = await step.scopes(repo, host);
+    } catch (error) {
+      records.push(unreadRecord(step.name, null, error));
+      continue;
+    }
+    for (const scope of scopes)
+      try {
+        const watermark = await readWatermark(
+          repo,
+          step.output,
+          step.name,
+          scope,
+        );
+        records.push(await record(step, scope, watermark));
+      } catch (error) {
+        records.push(unreadRecord(step.name, scope, error));
+      }
+  }
+  return records;
+}
+
 async function runStep(
   db: Db,
   input: Omit<MetaInput, "slot">,
   step: MetaStep,
+  scope: string,
+  watermark: Watermark | null,
   clock: MetaClock,
 ): Promise<MetaStepRecord> {
-  const scope = step.scope(input.host);
-  const watermark = await readWatermark(db, step.output, step.name, scope);
   const opKey = metaStepOpKey(step.name, scope, watermark);
   const record = (
     result: MetaStepRecord["result"],
     detail: Json | null,
-  ): MetaStepRecord => ({ step: step.name, op_key: opKey, result, detail });
+  ): MetaStepRecord => ({
+    step: step.name,
+    scope,
+    op_key: opKey,
+    result,
+    detail,
+  });
   if (!step.built) return record("not_built", null);
   try {
     const limits = await packetLimits(db);
@@ -265,12 +331,10 @@ async function runStep(
     );
     return record(outcome.result, outcome.detail);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return record("failed", { message });
+    return record("failed", { message: messageOf(error) });
   }
 }
 
-/** Runs one slot's steps in order; a failing step does not stop later ones. */
 export async function runMetaSteps(
   db: Db,
   input: Omit<MetaInput, "slot">,
@@ -278,10 +342,13 @@ export async function runMetaSteps(
   steps: readonly MetaStep[],
   clock: MetaClock = realClock,
 ): Promise<MetaStepRecord[]> {
-  const records: MetaStepRecord[] = [];
-  for (const step of stepsOf(names, steps))
-    records.push(await runStep(db, input, step, clock));
-  return records;
+  return recordScopes(
+    db,
+    input.host,
+    stepsOf(names, steps),
+    (step, scope, watermark) =>
+      runStep(db, input, step, scope, watermark, clock),
+  );
 }
 
 export async function writeMetaTick(
@@ -399,22 +466,19 @@ export async function dryRunMeta(
   const ticks = await metaTickEvents(repo, input.host);
   const slots: MetaSlotOutcome[] = [];
   for (const { slot, due } of planned.slots) {
-    const records: MetaStepRecord[] = [];
-    for (const step of stepsOf(slot.steps, steps)) {
-      const scope = step.scope(input.host);
-      const watermark = await readWatermark(
-        repo,
-        step.output,
-        step.name,
-        scope,
-      );
-      records.push({
-        step: step.name,
-        op_key: metaStepOpKey(step.name, scope, watermark),
-        result: step.built ? "planned" : "not_built",
-        detail: null,
-      });
-    }
+    const records = await recordScopes(
+      repo,
+      input.host,
+      stepsOf(slot.steps, steps),
+      (step, scope, watermark) =>
+        Promise.resolve({
+          step: step.name,
+          scope,
+          op_key: metaStepOpKey(step.name, scope, watermark),
+          result: step.built ? "planned" : "not_built",
+          detail: null,
+        }),
+    );
     slots.push({
       slot: slot.name,
       due,
