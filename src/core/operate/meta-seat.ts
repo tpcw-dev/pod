@@ -22,10 +22,14 @@ import type { Dispatch } from "../domain/ledger.ts";
 import type { Refusal } from "../domain/outcome.ts";
 import { launchOutcome } from "../ledger/launch.ts";
 import { derivedOpKey } from "../ledger/op-key.ts";
-import type { ReceiptLog } from "../ledger/receipts.ts";
+import { recordedReceipt, type ReceiptLog } from "../ledger/receipts.ts";
 import { hostCapacity } from "../plan/capacity.ts";
 import type { Db, Repo } from "../ports/db.ts";
-import type { OrcaPort, Receipt, WorkerStartResult } from "../ports/orca.ts";
+import {
+  WorkerStartResult,
+  type OrcaPort,
+  type Receipt,
+} from "../ports/orca.ts";
 import {
   metaProcess,
   type MetaSeat,
@@ -381,11 +385,26 @@ async function launch(ctx: SeatContext, key: string): Promise<MetaSeatResult> {
   return record(ctx, key, stored, receipt);
 }
 
+/**
+ * A start that is not ready still names the Dispatch Orca is bringing up, so
+ * only a failure or a reply with no Dispatch leaves nothing to wait on.
+ */
+function startedDispatch(receipt: Receipt<WorkerStartResult>): Launched | null {
+  if (receipt.result === null || launchOutcome(receipt).kind === "failed")
+    return null;
+  return fromReceipt(receipt.result);
+}
+
 async function recover(
   ctx: SeatContext,
   key: string,
   stored: Stored,
 ): Promise<MetaSeatResult> {
+  const event = await ctx.deps.db.receiptEvent(key, "worker-start");
+  const reply =
+    event === null ? null : recordedReceipt(event.payload, WorkerStartResult);
+  if (reply !== null && startedDispatch(reply) !== null)
+    return record(ctx, key, stored, reply);
   const held = `launch ${key} is unknown and holds a slot`;
   if (stored.requestId == null)
     return fail(`${held}; no request id was recorded`);
@@ -413,12 +432,9 @@ async function record(
   receipt: Receipt<WorkerStartResult>,
 ): Promise<MetaSeatResult> {
   const { db } = ctx.deps;
-  const outcome = launchOutcome(receipt);
-  const launched =
-    outcome.kind === "ok" && receipt.result !== null
-      ? fromReceipt(receipt.result)
-      : null;
+  const launched = startedDispatch(receipt);
   if (launched === null) {
+    const outcome = launchOutcome(receipt);
     const unknown = outcome.kind === "unknown";
     await db.moveOperation(
       key,
