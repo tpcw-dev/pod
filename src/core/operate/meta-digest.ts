@@ -3,7 +3,12 @@ import { parseDocument } from "yaml";
 import { z } from "zod";
 import { digestCap } from "../config/digest-cap.ts";
 import { postDigest } from "../digest/post.ts";
-import { acceptProposalFile, dayOf, scopeOf } from "../domain/digest.ts";
+import {
+  acceptProposalFile,
+  dayOf,
+  scopeOf,
+  type ProposalFileRow,
+} from "../domain/digest.ts";
 import { Json } from "../domain/json.ts";
 import type { Db, Repo } from "../ports/db.ts";
 import { activeProcesses } from "../process/active.ts";
@@ -15,7 +20,7 @@ import type {
   PacketItem,
   PacketInput,
 } from "./packet.ts";
-import { seatRevisions } from "./meta-seat.ts";
+import { markObserved, seatRevisions, seatUnsettled } from "./meta-seat.ts";
 import { writeVerifiedOutput } from "./watermark.ts";
 
 export const digestStep = "digest";
@@ -33,7 +38,8 @@ export interface MetaSeatRequest {
 }
 
 export type MetaSeatResult =
-  { ok: true; file: string } | { ok: false; message: string };
+  | { ok: true; file: string; attemptKey: string }
+  | { ok: false; message: string };
 
 export interface MetaSeat {
   built: boolean;
@@ -286,11 +292,27 @@ function readProposals(path: string): unknown {
   return doc.toJS();
 }
 
+interface SeatProposals {
+  proposals: ProposalFileRow[];
+  attemptKey: string | null;
+}
+
+/** A refused FILE is marked observed, so the next run starts attempt n+1. */
+async function refuseFile(
+  ctx: MetaStepContext,
+  attemptKey: string,
+  code: string,
+  message: string,
+): Promise<MetaStepResult> {
+  await ctx.db.transaction((tx) => markObserved(tx, attemptKey, ctx.now));
+  return failed(code, message);
+}
+
 async function seatProposals(
   deps: DigestDeps,
   ctx: MetaStepContext,
   process: MetaProcess,
-) {
+): Promise<SeatProposals | MetaStepResult> {
   const queued = (await ctx.db.listOpenProposals(ctx.scope))
     .filter((row) => row.shown_on === null)
     .map((row) => row.id);
@@ -310,14 +332,22 @@ async function seatProposals(
   try {
     value = readProposals(launched.file);
   } catch (error) {
-    return failed(
+    return refuseFile(
+      ctx,
+      launched.attemptKey,
       "file_unreadable",
       error instanceof Error ? error.message : String(error),
     );
   }
   const accepted = acceptProposalFile(value);
-  if (!accepted.ok) return failed("schema_invalid", accepted.issues.join("; "));
-  return accepted.proposals;
+  if (!accepted.ok)
+    return refuseFile(
+      ctx,
+      launched.attemptKey,
+      "schema_invalid",
+      accepted.issues.join("; "),
+    );
+  return { proposals: accepted.proposals, attemptKey: launched.attemptKey };
 }
 
 export async function readPosted(db: Db, posted: Posted): Promise<boolean> {
@@ -339,19 +369,27 @@ async function runDigest(
 ): Promise<MetaStepResult> {
   const process = await metaProcess(ctx.db);
   if ("result" in process) return process;
-  const proposals =
-    ctx.packet.items.length === 0
-      ? []
-      : await seatProposals(deps, ctx, process);
-  if (!Array.isArray(proposals)) return proposals;
+  const empty = ctx.packet.items.length === 0;
+  const seat: SeatProposals | MetaStepResult = empty
+    ? { proposals: [], attemptKey: null }
+    : await seatProposals(deps, ctx, process);
+  if ("result" in seat) return seat;
   if (ctx.signal.aborted) return aborted;
   const outcome = await postDigest(ctx.db, {
     project: projectOf(ctx.scope),
-    proposals,
+    proposals: seat.proposals,
     host: ctx.host,
     now: () => ctx.now,
   });
-  if (!outcome.ok) return failed(outcome.refusal.code, outcome.refusal.message);
+  if (!outcome.ok)
+    return seat.attemptKey !== null && outcome.refusal.code === "schema_invalid"
+      ? refuseFile(
+          ctx,
+          seat.attemptKey,
+          outcome.refusal.code,
+          outcome.refusal.message,
+        )
+      : failed(outcome.refusal.code, outcome.refusal.message);
   const posted: Posted = {
     scope: outcome.scope,
     day: outcome.day,
@@ -371,14 +409,14 @@ async function runDigest(
     `digest ${posted.opKey} did not read back`,
   );
   if (ctx.signal.aborted) return aborted;
-  if (ctx.packet.bound === null)
+  if (
+    ctx.packet.bound === null ||
+    (empty && (await seatUnsettled(ctx.db, ctx.opKey)))
+  )
     return (await readback())
       ? { result: "ok", detail: Json.parse({ ...summary, output_event: null }) }
       : unread;
-  const revisions =
-    ctx.packet.items.length === 0
-      ? null
-      : await seatRevisions(ctx.db, ctx.opKey);
+  const revisions = empty ? null : await seatRevisions(ctx.db, ctx.opKey);
   const written = await writeVerifiedOutput(ctx.db, {
     type: "digest",
     ts: ctx.now,

@@ -9,6 +9,7 @@ import type {
   MetaSeat,
   MetaSeatRequest,
 } from "../../src/core/operate/meta-digest.ts";
+import { seatOpKey } from "../../src/core/operate/meta-seat.ts";
 import { closeStepKey } from "../../src/core/run/close-record.ts";
 import { ok, type TempEntry } from "../orca/temp-fixtures.ts";
 import { seedMeta } from "./meta-seed.ts";
@@ -278,7 +279,11 @@ export function fileSeat(requests: MetaSeatRequest[]): MetaSeat {
         .join("");
       const path = join(dir, `proposals-${requests.length}.yaml`);
       writeFileSync(path, ids.length === 0 ? "[]\n" : body);
-      return Promise.resolve({ ok: true, file: path });
+      return Promise.resolve({
+        ok: true,
+        file: path,
+        attemptKey: seatOpKey(request.opKey, requests.length),
+      });
     },
   };
 }

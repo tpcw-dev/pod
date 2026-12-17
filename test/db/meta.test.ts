@@ -13,6 +13,7 @@ import { runTick } from "../../src/core/operate/tick.ts";
 import { idleSteps } from "./operate-ports.ts";
 import {
   metaStepOpKey,
+  newestOutput,
   writeVerifiedOutput,
 } from "../../src/core/operate/watermark.ts";
 import { clearDb, describeDb, openDb, resetDb, runCli } from "./helpers.ts";
@@ -185,11 +186,22 @@ describeDb("pod tick --agenda meta", () => {
       steps,
     );
     expect(killed[0]).toMatchObject({ result: "failed" });
-    const rerun = ran(await runMeta(conn.db, metaInput(later), steps));
-    const moved = metaStepOpKey("retro", `host:${host}`, {
+    const output = await newestOutput(
+      conn.db,
+      "retro",
+      "retro",
+      `host:${host}`,
+    );
+    expect(output?.input).toEqual({
       event_id: evidence.id,
       ts: before.toISOString(),
     });
+    const moved = metaStepOpKey(
+      "retro",
+      `host:${host}`,
+      output?.event_id ?? null,
+    );
+    const rerun = ran(await runMeta(conn.db, metaInput(later), steps));
     expect(rerun.slots[0]?.steps[0]?.op_key).toBe(moved);
     expect(rerun.slots[0]?.steps[0]?.op_key).not.toBe(killed[0]?.op_key);
   });
