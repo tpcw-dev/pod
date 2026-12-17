@@ -104,7 +104,7 @@ function observedKey(opKey: string): string {
  * settled without its FILE was observed is a sibling operation, done at
  * insert, with no request: openLaunches never counts it as a held slot.
  */
-async function markObserved(tx: Repo, opKey: string, at: Date) {
+export async function markObserved(tx: Repo, opKey: string, at: Date) {
   const key = observedKey(opKey);
   const { created } = await tx.insertOperation({
     op_key: key,
@@ -162,6 +162,24 @@ export async function seatRevisions(
     const revisions = LaunchedRevisions.safeParse(dispatch?.requested_launch)
       .data?.revisions;
     if (revisions !== undefined) found = revisions;
+  }
+}
+
+/**
+ * True while an attempt under the step's op key may still have a live Seat:
+ * its operation is not done, or its Dispatch is open.
+ */
+export async function seatUnsettled(
+  db: Repo,
+  stepOpKey: string,
+): Promise<boolean> {
+  for (let attempt = 1; ; attempt += 1) {
+    const operation = await db.getOperation(seatOpKey(stepOpKey, attempt));
+    if (operation === null) return false;
+    if (operation.status !== "done") return true;
+    const id = Stored.safeParse(operation.result_ref).data?.result?.dispatch_id;
+    const dispatch = id === undefined ? null : await db.getDispatch(id);
+    if (dispatch?.settlement === "open") return true;
   }
 }
 
@@ -310,9 +328,9 @@ async function resume(
       );
     return wait(ctx, key, stored, dispatch, result.worker_run);
   }
-  const file = fileOf(stored);
-  if (existsSync(file)) return { ok: true, file };
   if ((await db.getOperation(observedKey(key))) !== null) return null;
+  const file = fileOf(stored);
+  if (existsSync(file)) return { ok: true, file, attemptKey: key };
   await db.transaction((tx) => markObserved(tx, key, ctx.deps.now()));
   return fail(
     `the Seat of Dispatch ${dispatch.dispatch_id} ended without its FILE`,
@@ -422,6 +440,8 @@ async function recover(
     ...stored.launch,
     retryRequest: stored.requestId,
   });
+  if (errorCode(receipt.raw) === "request_mismatch")
+    return fail(`${held}; its replay was refused request_mismatch`);
   return record(ctx, key, stored, receipt);
 }
 
@@ -575,7 +595,7 @@ async function wait(
         }),
       );
       return written
-        ? { ok: true, file }
+        ? { ok: true, file, attemptKey: key }
         : fail(
             `the Seat of Dispatch ${id} ended ${row.workerState} without its FILE`,
           );
@@ -601,7 +621,7 @@ async function abort(
     settle(tx, ctx.deps, dispatch, {
       settlement: "stopped",
       payload: { reason: "packet_minutes" },
-      observed: key,
+      observed: existsSync(fileOf(stored)) ? null : key,
     }),
   );
   return fail(

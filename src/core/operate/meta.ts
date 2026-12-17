@@ -20,7 +20,7 @@ import type { Db, Repo } from "../ports/db.ts";
 import { digestMetaStep, type DigestDeps } from "./meta-digest.ts";
 import { retroMetaStep, type RetroDeps } from "./meta-retro.ts";
 import { buildPacket, type Packet, type PacketInput } from "./packet.ts";
-import { metaStepOpKey, readWatermark } from "./watermark.ts";
+import { metaStepOpKey, newestOutput, type StepOutput } from "./watermark.ts";
 
 export interface MetaStepContext {
   db: Db;
@@ -253,7 +253,7 @@ async function recordScopes(
   record: (
     step: MetaStep,
     scope: string,
-    watermark: Watermark | null,
+    newest: StepOutput | null,
   ) => Promise<MetaStepRecord>,
 ): Promise<MetaStepRecord[]> {
   const records: MetaStepRecord[] = [];
@@ -267,13 +267,8 @@ async function recordScopes(
     }
     for (const scope of scopes)
       try {
-        const watermark = await readWatermark(
-          repo,
-          step.output,
-          step.name,
-          scope,
-        );
-        records.push(await record(step, scope, watermark));
+        const newest = await newestOutput(repo, step.output, step.name, scope);
+        records.push(await record(step, scope, newest));
       } catch (error) {
         records.push(unreadRecord(step.name, scope, error));
       }
@@ -286,10 +281,11 @@ async function runStep(
   input: Omit<MetaInput, "slot">,
   step: MetaStep,
   scope: string,
-  watermark: Watermark | null,
+  newest: StepOutput | null,
   clock: MetaClock,
 ): Promise<MetaStepRecord> {
-  const opKey = metaStepOpKey(step.name, scope, watermark);
+  const opKey = metaStepOpKey(step.name, scope, newest?.event_id ?? null);
+  const watermark = newest?.input ?? null;
   const record = (
     result: MetaStepRecord["result"],
     detail: Json | null,
@@ -346,8 +342,7 @@ export async function runMetaSteps(
     db,
     input.host,
     stepsOf(names, steps),
-    (step, scope, watermark) =>
-      runStep(db, input, step, scope, watermark, clock),
+    (step, scope, newest) => runStep(db, input, step, scope, newest, clock),
   );
 }
 
@@ -470,11 +465,11 @@ export async function dryRunMeta(
       repo,
       input.host,
       stepsOf(slot.steps, steps),
-      (step, scope, watermark) =>
+      (step, scope, newest) =>
         Promise.resolve({
           step: step.name,
           scope,
-          op_key: metaStepOpKey(step.name, scope, watermark),
+          op_key: metaStepOpKey(step.name, scope, newest?.event_id ?? null),
           result: step.built ? "planned" : "not_built",
           detail: null,
         }),

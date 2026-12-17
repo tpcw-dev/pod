@@ -355,6 +355,7 @@ describeDb("the production meta Seat", () => {
     expect(resumed).toEqual({
       ok: true,
       file: seatFile(home, seatOpKey(stepKey, 1)),
+      attemptKey: seatOpKey(stepKey, 1),
     });
     expect(await operation(2)).toBeNull();
   });
@@ -368,11 +369,13 @@ describeDb("the production meta Seat", () => {
     writeFile();
     const first = await metaSeat(deps(orca, { log })).run(request());
     orca.assertDone();
-    const file = seatFile(home, seatOpKey(stepKey, 1));
-    expect(first).toEqual({ ok: true, file });
+    const attemptKey = seatOpKey(stepKey, 1);
+    const file = seatFile(home, attemptKey);
+    expect(first).toEqual({ ok: true, file, attemptKey });
     expect(await metaSeat(deps(noCalls())).run(request())).toEqual({
       ok: true,
       file,
+      attemptKey,
     });
   });
 

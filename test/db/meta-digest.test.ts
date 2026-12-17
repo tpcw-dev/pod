@@ -312,7 +312,11 @@ describeDb("meta retro and digest steps", () => {
     });
     expect(
       await digestOnly({
-        seat: failing({ ok: true, file: "/no/such/file.yaml" }),
+        seat: failing({
+          ok: true,
+          file: "/no/such/file.yaml",
+          attemptKey: "seat:unread",
+        }),
       }),
     ).toMatchObject({ result: "failed", detail: { code: "file_unreadable" } });
     const requests: MetaSeatRequest[] = [];

@@ -11,36 +11,52 @@ import type { Db, Repo } from "../ports/db.ts";
 
 const Output = z.looseObject({ meta: MetaOutputRef });
 
-/**
- * A step's watermark is the input upper bound cited by its newest verified
- * output for the scope. A `meta` ref that does not parse is skipped.
- */
+export interface StepOutput {
+  event_id: number;
+  input: Watermark;
+}
+
+/** The scope's newest verified output. A `meta` ref that does not parse is skipped. */
+export async function newestOutput(
+  repo: Repo,
+  output: EventType,
+  step: MetaStepName,
+  scope: string,
+): Promise<StepOutput | null> {
+  const outputs = await repo.eventsWith(output, {
+    meta: { step, scope, verified: true },
+  });
+  for (const each of [...outputs].reverse()) {
+    const ref = Output.safeParse(each.payload).data?.meta;
+    if (ref !== undefined) return { event_id: each.id, input: ref.input };
+  }
+  return null;
+}
+
+/** A step's watermark is the input upper bound cited by its newest verified output. */
 export async function readWatermark(
   repo: Repo,
   output: EventType,
   step: MetaStepName,
   scope: string,
 ): Promise<Watermark | null> {
-  const outputs = await repo.eventsWith(output, {
-    meta: { step, scope, verified: true },
-  });
-  for (const each of [...outputs].reverse()) {
-    const ref = Output.safeParse(each.payload).data?.meta;
-    if (ref !== undefined) return ref.input;
-  }
-  return null;
+  return (await newestOutput(repo, output, step, scope))?.input ?? null;
 }
 
+/**
+ * The key changes after each written output and only then: it names the
+ * newest output's own event, so a stopped slot keeps its key.
+ */
 export function metaStepOpKey(
   step: MetaStepName,
   scope: string,
-  watermark: Watermark | null,
+  after: number | null,
 ): string {
   return derivedOpKey("tick", {
     agenda: "meta",
     step,
     scope,
-    watermark: watermark === null ? "none" : String(watermark.event_id),
+    watermark: after === null ? "none" : String(after),
   });
 }
 
