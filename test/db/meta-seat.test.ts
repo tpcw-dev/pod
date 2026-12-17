@@ -21,6 +21,7 @@ import {
 } from "../../src/core/operate/watermark.ts";
 import type { OrcaPort } from "../../src/core/ports/orca.ts";
 import {
+  lost,
   noCalls,
   ok,
   unknownReply,
@@ -74,6 +75,21 @@ function stopped(dispatchId: string): TempEntry {
   return ok("worker-stop", { dispatchId, state: "stopped" });
 }
 
+function notReady(
+  dispatchId: string,
+  state = "starting",
+  runId: string | null = "run_w",
+): TempEntry {
+  return {
+    verb: "worker-start",
+    exitCode: 1,
+    stdout: JSON.stringify({
+      ok: true,
+      result: { ...started(dispatchId, runId), state },
+    }),
+  };
+}
+
 function writeFile(attempt = 1): void {
   const file = seatFile(home, seatOpKey(stepKey, attempt));
   mkdirSync(dirname(file), { recursive: true });
@@ -120,6 +136,37 @@ async function digestStep(orca: OrcaPort, over: Partial<MetaSeatDeps> = {}) {
 
 async function operation(attempt: number) {
   return conn.db.getOperation(seatOpKey(stepKey, attempt));
+}
+
+async function storeReply(entry: TempEntry) {
+  const { orca, log } = replay(conn, [entry]);
+  log.at({ run_id: null, task_id: null, op_key: seatOpKey(stepKey, 1) });
+  await orca.workerStart({ spec: "s", agent: "claude" });
+  orca.assertDone();
+}
+
+async function seedUnknown(reply: TempEntry) {
+  const { orca, log } = replay(conn, [lost("worker-start")]);
+  await metaSeat(deps(orca, { log })).run(request());
+  orca.assertDone();
+  expect(await operation(1)).toMatchObject({
+    status: "unknown",
+    result_ref: { requestId: null },
+  });
+  await storeReply(reply);
+  expect(await hostFreeSlots(conn.db, host, 2)).toBe(1);
+}
+
+async function expectAttemptTwo() {
+  const { orca, log } = replay(conn, [
+    ok("worker-start", started("ctx_next")),
+    listed("ctx_next", "failed"),
+  ]);
+  await metaSeat(deps(orca, { log })).run(request());
+  orca.assertDone();
+  expect((await operation(2))?.result_ref).toMatchObject({
+    result: { dispatch_id: "ctx_next" },
+  });
 }
 
 async function seedSeat(crewSeats: Json[] = [digestSeat]) {
@@ -496,4 +543,110 @@ describeDb("the production meta Seat", () => {
     expect(await hostFreeSlots(conn.db, host, 2)).toBe(1);
     expect(existsSync(join(home, "meta"))).toBe(true);
   });
+
+  test.each(["starting", "outcome_unknown"])(
+    "a start that exits 1 in state %s is waited on, and its FILE is posted",
+    async (state) => {
+      const { orca, log } = replay(conn, [
+        notReady("ctx_late", state),
+        listed("ctx_late", "starting"),
+        listed("ctx_late", "ready"),
+        stopped("ctx_late"),
+      ]);
+      const record = await digestStep(orca, {
+        log,
+        pause: () => {
+          writeFile();
+          return Promise.resolve();
+        },
+      });
+      orca.assertDone();
+      expect(record).toMatchObject({ step: "digest", result: "ok" });
+      expect((await conn.db.getDispatch("ctx_late"))?.settlement).toBe("done");
+    },
+  );
+
+  test("a starting worker that Orca later lists as failed settles, frees its slot, and the next run starts attempt 2", async () => {
+    const { orca, log } = replay(conn, [
+      notReady("ctx_never"),
+      listed("ctx_never", "starting"),
+      listed("ctx_never", "failed"),
+    ]);
+    const outcome = await metaSeat(deps(orca, { log })).run(request());
+    orca.assertDone();
+    expect(outcome.ok).toBe(false);
+    expect((await conn.db.getDispatch("ctx_never"))?.settlement).toBe(
+      "stopped",
+    );
+    expect(await hostFreeSlots(conn.db, host, 2)).toBe(2);
+    await expectAttemptTwo();
+  });
+
+  test("a starting reply with no Run id is stopped and settled", async () => {
+    const { orca, log } = replay(conn, [
+      notReady("ctx_norun", "starting", null),
+      stopped("ctx_norun"),
+    ]);
+    const outcome = await metaSeat(deps(orca, { log })).run(request());
+    orca.assertDone();
+    expect(outcome.ok).toBe(false);
+    expect((await conn.db.getDispatch("ctx_norun"))?.settlement).toBe(
+      "stopped",
+    );
+  });
+
+  test("an unknown launch whose stored reply names a failed Dispatch settles, frees its slot, and the next run starts attempt 2", async () => {
+    await seedUnknown(notReady("ctx_stuck"));
+    const { orca, log } = replay(conn, [listed("ctx_stuck", "failed")]);
+    const outcome = await metaSeat(deps(orca, { log })).run(request());
+    orca.assertDone();
+    expect(outcome).toMatchObject({
+      ok: false,
+      message: "the Seat of Dispatch ctx_stuck ended failed without its FILE",
+    });
+    expect((await conn.db.getDispatch("ctx_stuck"))?.settlement).toBe(
+      "stopped",
+    );
+    expect(await hostFreeSlots(conn.db, host, 2)).toBe(2);
+    await expectAttemptTwo();
+  });
+
+  test("an unknown launch whose stored reply names a running Dispatch is waited on, with no second worker-start", async () => {
+    await seedUnknown(notReady("ctx_alive"));
+    const { orca, log } = replay(conn, [
+      listed("ctx_alive", "running"),
+      listed("ctx_alive", "ready"),
+      stopped("ctx_alive"),
+    ]);
+    const outcome = await metaSeat(
+      deps(orca, {
+        log,
+        pause: () => {
+          writeFile();
+          return Promise.resolve();
+        },
+      }),
+    ).run(request());
+    orca.assertDone();
+    expect(outcome.ok).toBe(true);
+    expect(await operation(2)).toBeNull();
+  });
+
+  test.each([
+    ["is lost", lost("worker-start")],
+    ["names no Dispatch", unknownReply("worker-start", "req-9")],
+    ["is a failure that names a Dispatch", notReady("ctx_bad", "failed")],
+  ])(
+    "an unknown launch with no request id whose stored reply %s stays unknown and holds its slot",
+    async (_name, reply) => {
+      await seedUnknown(reply);
+      const outcome = await metaSeat(deps(noCalls())).run(request());
+      expect(outcome).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("is unknown and holds a slot"),
+      });
+      expect((await operation(1))?.status).toBe("unknown");
+      expect(await hostFreeSlots(conn.db, host, 2)).toBe(1);
+    },
+  );
 });
